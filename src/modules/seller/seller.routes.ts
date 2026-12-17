@@ -160,11 +160,13 @@ sellerRouter.delete(
 );
 
 // Get logged-in seller's own listings
+
+// Get logged-in seller's own listings with search, filter and pagination
 sellerRouter.get(
   "/my-listings",
   requireAuth,
   requireRole("seller"),
-  async (_req, res) => {
+  async (req, res) => {
     try {
       const sellerId = res.locals.currentUser.id;
 
@@ -176,19 +178,98 @@ sellerRouter.get(
         return;
       }
 
+      const allowedStatuses = [
+        "pending",
+        "approved",
+        "rejected",
+        "sold",
+        "active",
+      ];
+
+      const status =
+        typeof req.query.status === "string"
+          ? req.query.status
+          : undefined;
+
+      const search =
+        typeof req.query.q === "string"
+          ? req.query.q.trim()
+          : "";
+
+      const page = Number(req.query.page ?? 1);
+      const limit = Number(req.query.limit ?? 10);
+
+      if (status && !allowedStatuses.includes(status)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid listing status",
+        });
+        return;
+      }
+
+      if (
+        !Number.isInteger(page) ||
+        page < 1 ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 50
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid pagination values",
+        });
+        return;
+      }
+
       const database = getDatabase();
 
-      const listings = await database
-        .collection("listings")
-        .find({
-          sellerId: new ObjectId(sellerId),
-        })
-        .sort({ createdAt: -1 })
-        .toArray();
+      const filter: {
+        sellerId: ObjectId;
+        status?: string;
+        title?: { $regex: string; $options: string };
+      } = {
+        sellerId: new ObjectId(sellerId),
+      };
+
+      if (status) {
+        filter.status = status;
+      }
+
+      if (search) {
+        const escapedSearch = search.replace(
+          /[.*+?^${}()|[\]\\]/g,
+          "\\$&"
+        );
+
+        filter.title = {
+          $regex: escapedSearch,
+          $options: "i",
+        };
+      }
+
+      const skip = (page - 1) * limit;
+
+      const [listings, total] = await Promise.all([
+        database
+          .collection("listings")
+          .find(filter)
+          .sort({ createdAt: -1 })
+          .skip(skip)
+          .limit(limit)
+          .toArray(),
+
+        database.collection("listings").countDocuments(filter),
+      ]);
 
       res.status(200).json({
         success: true,
         results: listings.length,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
         data: listings,
       });
     } catch (error) {
