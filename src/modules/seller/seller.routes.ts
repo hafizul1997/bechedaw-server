@@ -8,7 +8,7 @@ import { requireRole } from "../../middleware/requireRole.js";
 import { getDatabase } from "../../config/database.js";
 import { createSellerApplication } from "./seller.service.js";
 import { updateSellerListing } from "../listing/listing.service.js";
-
+import { deleteSellerListing } from "../listing/listing.service.js";
 const sellerRouter = Router();
 
 const applicationSchema = z.object({
@@ -98,6 +98,62 @@ sellerRouter.post(
       res.status(500).json({
         success: false,
         message: "Failed to submit seller application",
+      });
+    }
+  }
+);
+
+// Delete seller's own listing
+sellerRouter.delete(
+  "/my-listings/:id",
+  requireAuth,
+  requireRole("seller"),
+  async (req, res) => {
+    try {
+      const id = req.params.id;
+
+      if (typeof id !== "string" || !ObjectId.isValid(id)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid listing ID",
+        });
+        return;
+      }
+
+      const sellerId = res.locals.currentUser.id;
+
+      const result = await deleteSellerListing(id, sellerId);
+
+      res.status(200).json({
+        success: true,
+        message: "Listing deleted successfully",
+        data: result,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Listing deletion failed";
+
+      if (message.includes("Listing not found")) {
+        res.status(404).json({
+          success: false,
+          message,
+        });
+        return;
+      }
+
+      if (message === "Invalid listing or seller ID") {
+        res.status(400).json({
+          success: false,
+          message,
+        });
+        return;
+      }
+
+      console.error("Delete seller listing error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to delete listing",
       });
     }
   }

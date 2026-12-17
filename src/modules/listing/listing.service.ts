@@ -123,3 +123,31 @@ export async function updateSellerListing(
     sellerId: new ObjectId(sellerId),
   });
 }
+
+export async function deleteSellerListing(
+  listingId: string,
+  sellerId: string
+) {
+  const database = getDatabase();
+
+  if (!ObjectId.isValid(listingId) || !ObjectId.isValid(sellerId)) {
+    throw new Error("Invalid listing or seller ID");
+  }
+
+  const result = await database.collection("listings").deleteOne({
+    _id: new ObjectId(listingId),
+    sellerId: new ObjectId(sellerId),
+    status: { $ne: "sold" },
+  });
+
+  if (result.deletedCount === 0) {
+    throw new Error(
+      "Listing not found, already sold, or you cannot delete this listing"
+    );
+  }
+
+  return {
+    deleted: true,
+    listingId,
+  };
+}
