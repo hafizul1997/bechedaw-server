@@ -1,0 +1,44 @@
+
+import { getDatabase } from "../../config/database.js";
+
+interface SellerApplicationInput {
+  userId: string;
+  businessName: string;
+  businessDescription: string;
+  nidOrDocument: string;
+}
+
+export async function createSellerApplication(
+  input: SellerApplicationInput
+) {
+  const database = getDatabase();
+
+  const applications = database.collection("sellerApplications");
+
+  const existingApplication = await applications.findOne({
+    userId: input.userId,
+    status: "pending",
+  });
+
+  if (existingApplication) {
+    throw new Error("You already have a pending seller application");
+  }
+
+  const application = {
+    userId: input.userId,
+    businessName: input.businessName,
+    businessDescription: input.businessDescription,
+    nidOrDocument: input.nidOrDocument,
+    status: "pending",
+    reviewedBy: null,
+    reviewedAt: null,
+    createdAt: new Date(),
+  };
+
+  const result = await applications.insertOne(application);
+
+  return {
+    _id: result.insertedId,
+    ...application,
+  };
+}

@@ -1,6 +1,7 @@
 
-import { MongoClient } from "mongodb";
+import { MongoClient, type Db } from "mongodb";
 import "dotenv/config";
+
 const uri = process.env.MONGODB_URI;
 
 if (!uri) {
@@ -9,6 +10,7 @@ if (!uri) {
 
 const client = new MongoClient(uri);
 
+let database: Db | null = null;
 let isConnected = false;
 
 export async function connectDatabase(): Promise<void> {
@@ -17,7 +19,8 @@ export async function connectDatabase(): Promise<void> {
   try {
     await client.connect();
 
-    await client.db("admin").command({ ping: 1 });
+    database = client.db("bechedaw");
+    await database.command({ ping: 1 });
 
     isConnected = true;
 
@@ -26,6 +29,14 @@ export async function connectDatabase(): Promise<void> {
     console.error("MongoDB connection failed:", error);
     throw error;
   }
+}
+
+export function getDatabase(): Db {
+  if (!database || !isConnected) {
+    throw new Error("Database is not connected");
+  }
+
+  return database;
 }
 
 export { client };
