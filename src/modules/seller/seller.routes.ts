@@ -6,9 +6,13 @@ import { ObjectId } from "mongodb";
 import { requireAuth } from "../../middleware/requireAuth.js";
 import { requireRole } from "../../middleware/requireRole.js";
 import { getDatabase } from "../../config/database.js";
-import { createSellerApplication } from "./seller.service.js";
+import {
+  createSellerApplication,
+  getSellerApplicationStatus,
+} from "./seller.service.js";
 import { updateSellerListing } from "../listing/listing.service.js";
 import { deleteSellerListing } from "../listing/listing.service.js";
+
 const sellerRouter = Router();
 
 const applicationSchema = z.object({
@@ -28,6 +32,49 @@ const updateListingSchema = z.object({
 }).refine((data) => Object.keys(data).length > 0, {
   message: "At least one field is required",
 });
+
+// Get logged-in user's latest seller application status
+sellerRouter.get(
+  "/application-status",
+  requireAuth,
+  requireRole("buyer", "seller"),
+  async (_req, res) => {
+    try {
+      const userId = res.locals.currentUser.id;
+
+      if (!ObjectId.isValid(userId)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid user ID",
+        });
+        return;
+      }
+
+      const application = await getSellerApplicationStatus(userId);
+
+      if (!application) {
+        res.status(404).json({
+          success: false,
+          message: "No seller application found",
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Seller application status retrieved successfully",
+        data: application,
+      });
+    } catch (error) {
+      console.error("Get seller application status error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to retrieve seller application status",
+      });
+    }
+  }
+);
 
 // Submit seller application
 sellerRouter.post(

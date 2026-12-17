@@ -42,3 +42,20 @@ export async function createSellerApplication(
     ...application,
   };
 }
+
+export async function getSellerApplicationStatus(userId: string) {
+  const database = getDatabase();
+
+  const application = await database
+    .collection("sellerApplications")
+    .findOne(
+      { userId },
+      { sort: { createdAt: -1 } }
+    );
+
+  if (!application) {
+    return null;
+  }
+
+  return application;
+}
