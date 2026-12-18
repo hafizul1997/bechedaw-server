@@ -12,6 +12,7 @@ import adminRouter from "./modules/admin/admin.routes.js";
 import listingRouter from "./modules/listing/listing.routes.js";
 import categoryRouter from "./modules/category/category.routes.js";
 import adminListingRouter from "./modules/admin/listing.routes.js";
+import buyerRouter from "./modules/buyer/buyer.routes.js";
 dotenv.config();
 
 const app = express();
@@ -41,6 +42,7 @@ async function startServer(): Promise<void> {
     app.use("/api/listings", listingRouter);
     app.use("/api/categories", categoryRouter);
     app.use("/api/admin/listings", adminListingRouter);
+    app.use("/api/buyers", buyerRouter);
 // Test route to verify server is running
     app.get("/api/health", (_req, res) => {
       res.status(200).json({
