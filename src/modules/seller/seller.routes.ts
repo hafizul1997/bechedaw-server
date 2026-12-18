@@ -32,7 +32,148 @@ const updateListingSchema = z.object({
 }).refine((data) => Object.keys(data).length > 0, {
   message: "At least one field is required",
 });
+const updateProfileSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  image: z.string().url().nullable().optional(),
+}).strict().refine((data) => Object.keys(data).length > 0, {
+  message: "At least one profile field is required",
+});
 
+// Get logged-in seller profile
+sellerRouter.get(
+  "/profile",
+  requireAuth,
+  requireRole("seller"),
+  async (_req, res) => {
+    try {
+      const userId = res.locals.currentUser.id;
+
+      if (!ObjectId.isValid(userId)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid user ID",
+        });
+        return;
+      }
+
+      const database = getDatabase();
+
+      const profile = await database.collection("user").findOne(
+        { _id: new ObjectId(userId) },
+        {
+          projection: {
+            name: 1,
+            email: 1,
+            image: 1,
+            role: 1,
+            sellerStatus: 1,
+            createdAt: 1,
+          },
+        }
+      );
+
+      if (!profile) {
+        res.status(404).json({
+          success: false,
+          message: "Seller profile not found",
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Seller profile retrieved successfully",
+        data: profile,
+      });
+    } catch (error) {
+      console.error("Get seller profile error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to retrieve seller profile",
+      });
+    }
+  }
+);
+
+// Update logged-in seller profile
+sellerRouter.patch(
+  "/profile",
+  requireAuth,
+  requireRole("seller"),
+  async (req, res) => {
+    try {
+      const validation = updateProfileSchema.safeParse(req.body);
+
+      if (!validation.success) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid profile information",
+          errors: validation.error.flatten(),
+        });
+        return;
+      }
+
+      const userId = res.locals.currentUser.id;
+
+      if (!ObjectId.isValid(userId)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid user ID",
+        });
+        return;
+      }
+
+      const database = getDatabase();
+
+      const result = await database.collection("user").updateOne(
+        { _id: new ObjectId(userId) },
+        {
+          $set: {
+            ...validation.data,
+            updatedAt: new Date(),
+          },
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        res.status(404).json({
+          success: false,
+          message: "Seller profile not found",
+        });
+        return;
+      }
+
+      const updatedProfile = await database.collection("user").findOne(
+        { _id: new ObjectId(userId) },
+        {
+          projection: {
+            name: 1,
+            email: 1,
+            image: 1,
+            role: 1,
+            sellerStatus: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        }
+      );
+
+      res.status(200).json({
+        success: true,
+        message: "Seller profile updated successfully",
+        data: updatedProfile,
+      });
+    } catch (error) {
+      console.error("Update seller profile error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to update seller profile",
+      });
+    }
+  }
+);
 // Get logged-in user's latest seller application status
 sellerRouter.get(
   "/application-status",
