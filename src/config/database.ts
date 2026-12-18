@@ -21,7 +21,18 @@ export async function connectDatabase(): Promise<void> {
 
     database = client.db("bechedaw");
     await database.command({ ping: 1 });
+await database.collection("sellerApplications").createIndex(
+  { userId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: "pending",
+    },
+    name: "unique_pending_seller_application_per_user",
+  }
+);
 
+console.log("Seller application unique index created");
     isConnected = true;
 
     console.log("MongoDB connected successfully");
