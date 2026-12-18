@@ -35,12 +35,29 @@ export async function createSellerApplication(
     createdAt: new Date(),
   };
 
+  
+try {
   const result = await applications.insertOne(application);
 
   return {
     _id: result.insertedId,
     ...application,
   };
+} catch (error) {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === 11000
+  ) {
+    throw new Error(
+      "You already have a pending seller application"
+    );
+  }
+
+  throw error;
+}
+
 }
 
 export async function getSellerApplicationStatus(userId: string) {
