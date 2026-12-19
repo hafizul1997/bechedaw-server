@@ -82,10 +82,11 @@ paymentRouter.post(
     try {
       const sessionId = req.body?.sessionId;
 
-      if (
-        typeof sessionId !== "string" ||
-        !sessionId.startsWith("cs_test_")
-      ) {
+     if (
+  typeof sessionId !== "string" ||
+  !sessionId.startsWith("cs_") ||
+  sessionId.length < 10
+)  {
         res.status(400).json({
           success: false,
           message: "Invalid Stripe Checkout Session ID",
