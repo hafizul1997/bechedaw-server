@@ -6,6 +6,7 @@ import rateLimit from "express-rate-limit";
 import { requireAuth } from "../../middleware/requireAuth.js";
 import { requireRole } from "../../middleware/requireRole.js";
 import { generateListingDescription } from "./ai.service.js";
+import { chatWithAssistant } from "./assistant.service.js";
 
 const aiRouter = Router();
 
@@ -20,12 +21,28 @@ const aiLimiter = rateLimit({
   },
 });
 
+const assistantLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many assistant requests. Please try again later.",
+  },
+});
+
 const descriptionSchema = z.object({
   title: z.string().trim().min(3).max(150),
   categoryId: z.string().regex(/^[0-9a-fA-F]{24}$/),
   condition: z.enum(["new", "like-new", "used", "refurbished"]),
 });
 
+const assistantChatSchema = z.object({
+  message: z.string().trim().min(2).max(1000),
+});
+
+// AI listing description for sellers
 aiRouter.post(
   "/generate-description",
   requireAuth,
@@ -75,6 +92,43 @@ aiRouter.post(
       res.status(502).json({
         success: false,
         message: "AI service is temporarily unavailable",
+      });
+    }
+  }
+);
+
+// Public Bechedaw shopping assistant
+aiRouter.post(
+  "/assistant/chat",
+  assistantLimiter,
+  async (req, res) => {
+    try {
+      const validation = assistantChatSchema.safeParse(req.body);
+
+      if (!validation.success) {
+        res.status(400).json({
+          success: false,
+          message: "Please provide a valid message",
+          errors: validation.error.flatten(),
+        });
+        return;
+      }
+
+      const result = await chatWithAssistant(
+        validation.data.message
+      );
+
+      res.status(200).json({
+        success: true,
+        message: "Assistant response generated successfully",
+        data: result,
+      });
+    } catch (error) {
+      console.error("AI assistant chat error:", error);
+
+      res.status(502).json({
+        success: false,
+        message: "AI assistant is temporarily unavailable",
       });
     }
   }
