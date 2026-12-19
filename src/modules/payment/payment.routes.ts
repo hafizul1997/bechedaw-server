@@ -13,6 +13,8 @@ import {
   getSellerPaymentHistory,
   getAdminPaymentHistory,
   getAdminRevenueSummary,
+    refundOrderPayment,
+
 } from "./payment.service.js";
 
 const paymentRouter = Router();
@@ -229,6 +231,64 @@ paymentRouter.get(
     }
   }
 );
+
+// Admin processes a full order refund
+paymentRouter.post(
+  "/admin/refund/:orderId",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const orderId = Array.isArray(req.params.orderId)
+        ? req.params.orderId[0]
+        : req.params.orderId;
+
+      if (!orderId) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+        return;
+      }
+
+      const result = await refundOrderPayment(orderId);
+
+      res.status(200).json({
+        success: true,
+        message: "Order payment refunded successfully",
+        data: result,
+      });
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : "Refund failed";
+
+      if (
+        message === "Invalid order ID" ||
+        message === "Order not found" ||
+        message === "Order has already been refunded" ||
+        message === "Only paid orders can be refunded" ||
+        message === "Successful Stripe payment not found" ||
+        message === "Valid Stripe Payment Intent not found" ||
+        message === "Stripe refund has not succeeded yet"
+      ) {
+        res.status(400).json({
+          success: false,
+          message,
+        });
+        return;
+      }
+
+      console.error("Admin refund error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to process refund",
+      });
+    }
+  }
+);
+
 // Stripe Webhook
 export const paymentWebhookRouter = Router();
 

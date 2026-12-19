@@ -9,6 +9,7 @@ import { createAuth } from "./auth.js";
 import { requireRole } from "./middleware/requireRole.js";
 import sellerRouter from "./modules/seller/seller.routes.js";
 import adminRouter from "./modules/admin/admin.routes.js";
+import adminOrderRouter from "./modules/admin/order.routes.js";
 import listingRouter from "./modules/listing/listing.routes.js";
 import categoryRouter from "./modules/category/category.routes.js";
 import adminListingRouter from "./modules/admin/listing.routes.js";
@@ -46,6 +47,7 @@ app.use(express.json());
 // Other API routes
     app.use("/api/sellers", sellerRouter);
     app.use("/api/admin", adminRouter);
+    app.use("/api/admin/orders", adminOrderRouter);
     app.use("/api/listings", listingRouter);
     app.use("/api/categories", categoryRouter);
     app.use("/api/admin/listings", adminListingRouter);

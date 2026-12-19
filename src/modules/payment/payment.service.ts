@@ -359,3 +359,144 @@ export async function getAdminRevenueSummary() {
 
   return summary;
 }
+
+
+export async function refundOrderPayment(orderId: string) {
+  if (!ObjectId.isValid(orderId)) {
+    throw new Error("Invalid order ID");
+  }
+
+  const database = getDatabase();
+  const stripe = getStripe();
+  const orderObjectId = new ObjectId(orderId);
+
+  const order = await database.collection("orders").findOne({
+    _id: orderObjectId,
+  });
+
+  if (!order) {
+    throw new Error("Order not found");
+  }
+
+  const payments = database.collection("payments");
+
+  // Find both paid and previously refunded payment.
+  const payment = await payments.findOne({
+    orderId: orderObjectId,
+    method: "stripe",
+    status: { $in: ["paid", "refunded"] },
+  });
+
+  if (!payment) {
+    throw new Error("Successful Stripe payment not found");
+  }
+
+  const paymentIntent = payment.gatewayResponse?.paymentIntent;
+
+  const paymentIntentId =
+    typeof paymentIntent === "string"
+      ? paymentIntent
+      : paymentIntent &&
+          typeof paymentIntent === "object" &&
+          "id" in paymentIntent
+        ? String(paymentIntent.id)
+        : null;
+
+  if (!paymentIntentId || !paymentIntentId.startsWith("pi_")) {
+    throw new Error("Valid Stripe Payment Intent not found");
+  }
+
+  let refund: Stripe.Refund;
+
+  if (payment.status === "refunded") {
+    // Recovery: Stripe refund already exists.
+    if (!payment.refundId) {
+      throw new Error("Existing refund ID not found");
+    }
+
+    refund = await stripe.refunds.retrieve(payment.refundId);
+  } else {
+    if (order.paymentStatus !== "paid") {
+      throw new Error("Only paid orders can be refunded");
+    }
+
+    // Idempotency prevents duplicate Stripe refunds.
+    refund = await stripe.refunds.create(
+      {
+        payment_intent: paymentIntentId,
+      },
+      {
+        idempotencyKey: `bechedaw-refund-${payment._id.toString()}`,
+      }
+    );
+  }
+
+  if (refund.status !== "succeeded") {
+    throw new Error("Stripe refund has not succeeded yet");
+  }
+
+  const refundDate = new Date();
+
+  // Update payment first. A retry can recover the order update.
+  await payments.updateOne(
+    {
+      _id: payment._id,
+      status: "paid",
+    },
+    {
+      $set: {
+        status: "refunded",
+        refundId: refund.id,
+        refundedAt: refundDate,
+        updatedAt: refundDate,
+      },
+    }
+  );
+
+  // Confirm payment state before updating the order.
+  const updatedPayment = await payments.findOne({
+    _id: payment._id,
+    status: "refunded",
+    refundId: refund.id,
+  });
+
+  if (!updatedPayment) {
+    throw new Error("Payment refund database update failed");
+  }
+
+  // This also repairs an order if a previous attempt failed here.
+  const orderUpdate = await database.collection("orders").updateOne(
+    {
+      _id: orderObjectId,
+      paymentStatus: { $in: ["paid", "refunded"] },
+    },
+    {
+      $set: {
+        paymentStatus: "refunded",
+        status: "refunded",
+        refundedAt: refundDate,
+        updatedAt: refundDate,
+      },
+    }
+  );
+
+  if (orderUpdate.matchedCount === 0) {
+    const latestOrder = await database.collection("orders").findOne({
+      _id: orderObjectId,
+      paymentStatus: "refunded",
+    });
+
+    if (!latestOrder) {
+      throw new Error("Refund succeeded but order database update failed");
+    }
+  }
+
+  return {
+    orderId,
+    refundId: refund.id,
+    amount: payment.amount,
+    currency: payment.currency,
+    paymentStatus: "refunded",
+    orderStatus: "refunded",
+  };
+}
