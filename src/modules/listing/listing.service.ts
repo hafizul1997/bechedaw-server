@@ -134,9 +134,33 @@ export async function deleteSellerListing(
     throw new Error("Invalid listing or seller ID");
   }
 
+  const listingObjectId = new ObjectId(listingId);
+  const sellerObjectId = new ObjectId(sellerId);
+
+  const listing = await database.collection("listings").findOne({
+    _id: listingObjectId,
+    sellerId: sellerObjectId,
+    status: { $ne: "sold" },
+  });
+
+  if (!listing) {
+    throw new Error(
+      "Listing not found, already sold, or you cannot delete this listing"
+    );
+  }
+
+  // Prevent deleting listings linked to existing orders
+  const existingOrder = await database.collection("orders").findOne({
+    listingId: listingObjectId,
+  });
+
+  if (existingOrder) {
+    throw new Error("Cannot delete a listing with existing orders");
+  }
+
   const result = await database.collection("listings").deleteOne({
-    _id: new ObjectId(listingId),
-    sellerId: new ObjectId(sellerId),
+    _id: listingObjectId,
+    sellerId: sellerObjectId,
     status: { $ne: "sold" },
   });
 

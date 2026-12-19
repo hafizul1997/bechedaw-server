@@ -13,6 +13,9 @@ import listingRouter from "./modules/listing/listing.routes.js";
 import categoryRouter from "./modules/category/category.routes.js";
 import adminListingRouter from "./modules/admin/listing.routes.js";
 import buyerRouter from "./modules/buyer/buyer.routes.js";
+import orderRouter from "./modules/order/order.routes.js";
+import paymentRouter from "./modules/payment/payment.routes.js";
+import { paymentWebhookRouter } from "./modules/payment/payment.routes.js";
 dotenv.config();
 
 const app = express();
@@ -33,16 +36,23 @@ async function startServer(): Promise<void> {
 
     const auth = createAuth();
 
-    // Better Auth must run before express.json()
-    app.all("/api/auth/*splat", toNodeHandler(auth));
+// Better Auth must run before express.json()
+app.all("/api/auth/*splat", toNodeHandler(auth));
 
-    app.use(express.json());
+// Stripe webhook must receive the original raw request body.
+app.use("/api/payments", paymentWebhookRouter);
+
+app.use(express.json());
+// Other API routes
     app.use("/api/sellers", sellerRouter);
     app.use("/api/admin", adminRouter);
     app.use("/api/listings", listingRouter);
     app.use("/api/categories", categoryRouter);
     app.use("/api/admin/listings", adminListingRouter);
     app.use("/api/buyers", buyerRouter);
+    app.use("/api/orders", orderRouter);
+    //// Checkout API
+    app.use("/api/payments", paymentRouter);
 // Test route to verify server is running
     app.get("/api/health", (_req, res) => {
       res.status(200).json({

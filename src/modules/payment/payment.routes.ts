@@ -1,0 +1,292 @@
+
+import express, { Router } from "express";
+import Stripe from "stripe";
+
+import { requireAuth } from "../../middleware/requireAuth.js";
+import { requireRole } from "../../middleware/requireRole.js";
+import { getStripe } from "../../config/stripe.js";
+
+import {
+  createCheckoutSession,
+  completeCheckoutPayment,
+  getBuyerPaymentHistory,
+  getSellerPaymentHistory,
+  getAdminPaymentHistory,
+  getAdminRevenueSummary,
+} from "./payment.service.js";
+
+const paymentRouter = Router();
+
+// Buyer creates a Stripe Checkout Session
+paymentRouter.post(
+  "/checkout/:orderId",
+  requireAuth,
+  requireRole("buyer"),
+  async (req, res) => {
+    try {
+      const orderId = Array.isArray(req.params.orderId)
+        ? req.params.orderId[0]
+        : req.params.orderId;
+
+      if (!orderId) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+        return;
+      }
+
+      const buyerId = res.locals.currentUser.id;
+      const session = await createCheckoutSession(orderId, buyerId);
+
+      res.status(200).json({
+        success: true,
+        message: "Stripe checkout session created",
+        data: session,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Payment initialization failed";
+
+      if (
+        message === "Invalid order or buyer ID" ||
+        message === "Order not found" ||
+        message === "Order is already paid" ||
+        message === "Order is not eligible for payment" ||
+        message === "Invalid order amount"
+      ) {
+        res.status(400).json({ success: false, message });
+        return;
+      }
+
+      console.error("Create checkout session error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to create checkout session",
+      });
+    }
+  }
+);
+
+// Recover an existing successful Stripe payment
+paymentRouter.post(
+  "/recover",
+  requireAuth,
+  requireRole("buyer"),
+  async (req, res) => {
+    try {
+      const sessionId = req.body?.sessionId;
+
+      if (
+        typeof sessionId !== "string" ||
+        !sessionId.startsWith("cs_test_")
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid Stripe Checkout Session ID",
+        });
+        return;
+      }
+
+      const buyerId = res.locals.currentUser.id;
+
+      // Retrieve the real session directly from Stripe.
+      const session = await getStripe().checkout.sessions.retrieve(
+        sessionId
+      );
+
+      // Ensure the session belongs to the authenticated buyer.
+      if (session.metadata?.buyerId !== buyerId) {
+        res.status(403).json({
+          success: false,
+          message: "This payment does not belong to your account",
+        });
+        return;
+      }
+
+      // Service verifies payment status, amount, currency and order.
+      await completeCheckoutPayment(session);
+
+      res.status(200).json({
+        success: true,
+        message: "Payment successfully verified and recovered",
+        data: {
+          sessionId: session.id,
+          paymentStatus: "paid",
+          orderStatus: "confirmed",
+        },
+      });
+    } catch (error) {
+      console.error("Payment recovery error:", error);
+
+      res.status(500).json({
+        success: false,
+        message:
+          error instanceof Error
+            ? error.message
+            : "Payment recovery failed",
+      });
+    }
+  }
+);
+// Buyer payment history
+paymentRouter.get(
+  "/my-payments",
+  requireAuth,
+  requireRole("buyer"),
+  async (req, res) => {
+    try {
+      const result = await getBuyerPaymentHistory(
+        res.locals.currentUser.id,
+        {
+          page: Number(req.query.page) || 1,
+          limit: Number(req.query.limit) || 10,
+          status: typeof req.query.status === "string"
+            ? req.query.status
+            : undefined,
+        }
+      );
+
+      res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      console.error("Buyer payment history error:", error);
+      res.status(500).json({
+        success: false,
+        message: "Failed to fetch payment history",
+      });
+    }
+  }
+);
+
+// Seller payment history
+paymentRouter.get(
+  "/my-sales",
+  requireAuth,
+  requireRole("seller"),
+  async (req, res) => {
+    try {
+      const result = await getSellerPaymentHistory(
+        res.locals.currentUser.id,
+        {
+          page: Number(req.query.page) || 1,
+          limit: Number(req.query.limit) || 10,
+          status: typeof req.query.status === "string"
+            ? req.query.status
+            : undefined,
+        }
+      );
+
+      res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      console.error("Seller payment history error:", error);
+      res.status(500).json({
+        success: false,
+        message: "Failed to fetch sales payment history",
+      });
+    }
+  }
+);
+
+// Admin transaction history
+paymentRouter.get(
+  "/admin/transactions",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const result = await getAdminPaymentHistory({
+        page: Number(req.query.page) || 1,
+        limit: Number(req.query.limit) || 10,
+        status: typeof req.query.status === "string"
+          ? req.query.status
+          : undefined,
+      });
+
+      const revenue = await getAdminRevenueSummary();
+
+      res.status(200).json({
+        success: true,
+        data: {
+          ...result,
+          revenue,
+        },
+      });
+    } catch (error) {
+      console.error("Admin transactions error:", error);
+      res.status(500).json({
+        success: false,
+        message: "Failed to fetch admin transactions",
+      });
+    }
+  }
+);
+// Stripe Webhook
+export const paymentWebhookRouter = Router();
+
+paymentWebhookRouter.post(
+  "/webhook",
+  express.raw({ type: "application/json" }),
+  async (req, res) => {
+    const signature = req.headers["stripe-signature"];
+    const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+    if (!signature || !webhookSecret) {
+      res.status(400).json({
+        success: false,
+        message: "Missing Stripe webhook signature or configuration",
+      });
+      return;
+    }
+
+    let event: Stripe.Event;
+
+    try {
+      event = getStripe().webhooks.constructEvent(
+        req.body as Buffer,
+        signature,
+        webhookSecret
+      );
+    } catch (error) {
+      console.error("Stripe signature verification failed:", error);
+
+      res.status(400).json({
+        success: false,
+        message: "Invalid Stripe webhook signature",
+      });
+      return;
+    }
+
+    try {
+      if (
+        event.type === "checkout.session.completed" ||
+        event.type === "checkout.session.async_payment_succeeded"
+      ) {
+        const session = event.data.object as Stripe.Checkout.Session;
+        await completeCheckoutPayment(session);
+      }
+
+      res.status(200).json({
+        success: true,
+        received: true,
+      });
+    } catch (error) {
+      console.error("Stripe webhook processing failed:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Webhook processing failed",
+      });
+    }
+  }
+);
+
+export default paymentRouter;
