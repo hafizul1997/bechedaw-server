@@ -29,6 +29,7 @@ export async function getAdminAnalytics() {
     listingStatus,
     popularCategories,
     sellerApplications,
+    monthlySellerApprovals,
     topSellers,
   ] = await Promise.all([
     users.countDocuments(),
@@ -168,6 +169,46 @@ export async function getAdminAnalytics() {
       },
     ]).toArray(),
 
+    // Monthly seller application approval and rejection trends
+    applications.aggregate([
+      {
+        $match: {
+          status: { $in: ["approved", "rejected"] },
+          reviewedAt: { $gte: twelveMonthsAgo },
+        },
+      },
+      {
+        $group: {
+          _id: {
+            year: { $year: "$reviewedAt" },
+            month: { $month: "$reviewedAt" },
+          },
+          approved: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "approved"] }, 1, 0],
+            },
+          },
+          rejected: {
+            $sum: {
+              $cond: [{ $eq: ["$status", "rejected"] }, 1, 0],
+            },
+          },
+          totalReviewed: { $sum: 1 },
+        },
+      },
+      { $sort: { "_id.year": 1, "_id.month": 1 } },
+      {
+        $project: {
+          _id: 0,
+          year: "$_id.year",
+          month: "$_id.month",
+          approved: 1,
+          rejected: 1,
+          totalReviewed: 1,
+        },
+      },
+    ]).toArray(),
+
     orders.aggregate([
       {
         $match: {
@@ -248,6 +289,7 @@ export async function getAdminAnalytics() {
     listingStatus,
     popularCategories,
     sellerApplications,
+    monthlySellerApprovals,
     topSellers,
     generatedAt: now,
   };

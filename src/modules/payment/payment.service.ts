@@ -1,8 +1,9 @@
 
-import { ObjectId } from "mongodb";
-import { getDatabase } from "../../config/database.js";
+import { ObjectId, type Document } from "mongodb";
+import { client, getDatabase } from "../../config/database.js";
 import { getStripe } from "../../config/stripe.js";
 import Stripe from "stripe";
+
 export async function createCheckoutSession(
   orderId: string,
   buyerId: string
@@ -14,9 +15,12 @@ export async function createCheckoutSession(
   const database = getDatabase();
   const stripe = getStripe();
 
+  const orderObjectId = new ObjectId(orderId);
+  const buyerObjectId = new ObjectId(buyerId);
+
   const order = await database.collection("orders").findOne({
-    _id: new ObjectId(orderId),
-    buyerId: new ObjectId(buyerId),
+    _id: orderObjectId,
+    buyerId: buyerObjectId,
   });
 
   if (!order) {
@@ -31,6 +35,35 @@ export async function createCheckoutSession(
     throw new Error("Order is not eligible for payment");
   }
 
+  // Reuse an existing open session.
+  if (order.stripeCheckoutSessionId) {
+    const existingSession = await stripe.checkout.sessions.retrieve(
+      order.stripeCheckoutSessionId
+    );
+
+    if (existingSession.status === "open" && existingSession.url) {
+      return {
+        sessionId: existingSession.id,
+        checkoutUrl: existingSession.url,
+      };
+    }
+
+    if (existingSession.status === "complete") {
+      throw new Error("Checkout Session has already completed");
+    }
+  }
+
+  // Confirm that this order still owns the listing reservation.
+  const listing = await database.collection("listings").findOne({
+    _id: order.listingId,
+    status: "reserved",
+    reservedOrderId: orderObjectId,
+  });
+
+  if (!listing) {
+    throw new Error("Listing reservation not found");
+  }
+
   const currency = (process.env.STRIPE_CURRENCY || "aed").toLowerCase();
   const amount = Number(order.amount);
 
@@ -38,9 +71,7 @@ export async function createCheckoutSession(
     throw new Error("Invalid order amount");
   }
 
-  // AED uses 2 decimal places for Stripe amounts.
   const amountInMinorUnits = Math.round(amount * 100);
-
   const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
 
   const session = await stripe.checkout.sessions.create({
@@ -58,12 +89,50 @@ export async function createCheckoutSession(
       },
     ],
     metadata: {
-      orderId: order._id.toString(),
-      buyerId: buyerId,
+      orderId: orderObjectId.toString(),
+      buyerId: buyerObjectId.toString(),
     },
     success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${clientUrl}/payment/cancel?order_id=${orderId}`,
   });
+
+  try {
+    const sessionFilter: Document = {
+      _id: orderObjectId,
+      buyerId: buyerObjectId,
+      status: "pending",
+      paymentStatus: "pending",
+    };
+
+    if (order.stripeCheckoutSessionId) {
+      sessionFilter.stripeCheckoutSessionId =
+        order.stripeCheckoutSessionId;
+    } else {
+      sessionFilter.stripeCheckoutSessionId = { $exists: false };
+    }
+
+    const result = await database.collection("orders").updateOne(
+      sessionFilter,
+      {
+        $set: {
+          stripeCheckoutSessionId: session.id,
+          updatedAt: new Date(),
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      throw new Error("Could not save Checkout Session to order");
+    }
+  } catch (error) {
+    try {
+      await stripe.checkout.sessions.expire(session.id);
+    } catch {
+      // Preserve the original error.
+    }
+
+    throw error;
+  }
 
   return {
     sessionId: session.id,
@@ -93,102 +162,163 @@ export async function completeCheckoutPayment(
   const database = getDatabase();
   const currency = (process.env.STRIPE_CURRENCY || "aed").toLowerCase();
 
-  const order = await database.collection("orders").findOne({
-    _id: new ObjectId(orderId),
-    buyerId: new ObjectId(buyerId),
+  const orderObjectId = new ObjectId(orderId);
+  const buyerObjectId = new ObjectId(buyerId);
+
+  const expectedOrder = await database.collection("orders").findOne({
+    _id: orderObjectId,
+    buyerId: buyerObjectId,
   });
 
-  if (!order) {
+  if (!expectedOrder) {
     throw new Error("Order not found for Stripe payment");
   }
 
-  const expectedAmount = Math.round(Number(order.amount) * 100);
+  const expectedAmount = Math.round(Number(expectedOrder.amount) * 100);
 
   if (
+    !Number.isFinite(expectedAmount) ||
     session.amount_total !== expectedAmount ||
     session.currency !== currency
   ) {
     throw new Error("Stripe payment amount or currency mismatch");
   }
 
-  // Do not allow a different Checkout Session to pay an already-paid order.
-  if (order.paymentStatus === "paid") {
-    if (order.stripeCheckoutSessionId !== session.id) {
-      throw new Error("Order has already been paid with another session");
-    }
-  } else {
-    const result = await database.collection("orders").updateOne(
-      {
-        _id: new ObjectId(orderId),
-        buyerId: new ObjectId(buyerId),
-        paymentStatus: "pending",
-        status: "pending",
-      },
-      {
-        $set: {
-          paymentStatus: "paid",
-          status: "confirmed",
-          stripeCheckoutSessionId: session.id,
-          paidAt: new Date(),
-          updatedAt: new Date(),
+  const mongoSession = client.startSession();
+
+  try {
+    await mongoSession.withTransaction(async () => {
+      const orders = database.collection("orders");
+      const listings = database.collection("listings");
+      const payments = database.collection("payments");
+
+      const order = await orders.findOne(
+        {
+          _id: orderObjectId,
+          buyerId: buyerObjectId,
         },
+        { session: mongoSession }
+      );
+
+      if (!order) {
+        throw new Error("Order not found");
       }
-    );
 
-    if (result.matchedCount === 0) {
-      throw new Error("Order is no longer eligible for payment");
-    }
-  }
+      if (order.stripeCheckoutSessionId !== session.id) {
+        throw new Error("Stripe Checkout Session does not match this order");
+      }
 
-  const payments = database.collection("payments");
+      if (order.paymentStatus === "paid") {
+        if (order.status !== "confirmed") {
+          throw new Error("Paid order has an invalid order status");
+        }
+      } else if (
+        order.paymentStatus !== "pending" ||
+        order.status !== "pending"
+      ) {
+        throw new Error("Order is no longer eligible for payment");
+      }
 
-  await payments.createIndex(
-    { stripeSessionId: 1 },
-    { unique: true, name: "unique_stripe_checkout_session" }
-  );
+      // The listing must still be reserved by this exact order.
+      const listingFilter = {
+        _id: order.listingId,
+        reservedOrderId: orderObjectId,
+        status: order.paymentStatus === "paid" ? "sold" : "reserved",
+      };
 
-  await payments.createIndex(
-    { orderId: 1 },
-    {
-      unique: true,
-      partialFilterExpression: { status: "paid" },
-      name: "unique_successful_payment_per_order",
-    }
-  );
+      const listing = await listings.findOne(
+        listingFilter,
+        { session: mongoSession }
+      );
 
-  const transactionId =
-    typeof session.payment_intent === "string"
-      ? session.payment_intent
-      : session.id;
+      if (!listing) {
+        throw new Error("Listing reservation does not belong to this order");
+      }
 
-  await payments.updateOne(
-    { stripeSessionId: session.id },
-    {
-      $setOnInsert: {
-        orderId: new ObjectId(orderId),
-        buyerId: new ObjectId(buyerId),
-        sellerId: order.sellerId,
-        transactionId,
-        stripeSessionId: session.id,
-        amount: order.amount,
-        currency,
-        method: "stripe",
-        status: "paid",
-        createdAt: new Date(),
-        gatewayResponse: {
-          paymentIntent: session.payment_intent,
-          paymentStatus: session.payment_status,
-          amountTotal: session.amount_total,
-          currency: session.currency,
+      if (order.paymentStatus !== "paid") {
+        const listingUpdate = await listings.updateOne(
+          {
+            _id: order.listingId,
+            status: "reserved",
+            reservedOrderId: orderObjectId,
+          },
+          {
+            $set: {
+              status: "sold",
+              soldAt: new Date(),
+              updatedAt: new Date(),
+            },
+          },
+          { session: mongoSession }
+        );
+
+        if (listingUpdate.matchedCount === 0) {
+          throw new Error("Could not mark listing as sold");
+        }
+
+        const orderUpdate = await orders.updateOne(
+          {
+            _id: orderObjectId,
+            buyerId: buyerObjectId,
+            paymentStatus: "pending",
+            status: "pending",
+            stripeCheckoutSessionId: session.id,
+          },
+          {
+            $set: {
+              paymentStatus: "paid",
+              status: "confirmed",
+              paidAt: new Date(),
+              updatedAt: new Date(),
+            },
+          },
+          { session: mongoSession }
+        );
+
+        if (orderUpdate.matchedCount === 0) {
+          throw new Error("Order payment update failed");
+        }
+      }
+
+      const transactionId =
+        typeof session.payment_intent === "string"
+          ? session.payment_intent
+          : session.id;
+
+      await payments.updateOne(
+        { stripeSessionId: session.id },
+        {
+          $setOnInsert: {
+            orderId: orderObjectId,
+            buyerId: buyerObjectId,
+            sellerId: order.sellerId,
+            transactionId,
+            stripeSessionId: session.id,
+            amount: order.amount,
+            currency,
+            method: "stripe",
+            status: "paid",
+            createdAt: new Date(),
+            gatewayResponse: {
+              paymentIntent: session.payment_intent,
+              paymentStatus: session.payment_status,
+              amountTotal: session.amount_total,
+              currency: session.currency,
+            },
+          },
         },
-      },
-    },
-    { upsert: true }
-  );
+        {
+          upsert: true,
+          session: mongoSession,
+        }
+      );
+    });
 
-  return { success: true };
+    return { success: true };
+  } finally {
+    await mongoSession.endSession();
+  }
 }
-import type { Document } from "mongodb";
 
 type PaymentHistoryOptions = {
   page?: number;
@@ -360,7 +490,6 @@ export async function getAdminRevenueSummary() {
   return summary;
 }
 
-
 export async function refundOrderPayment(orderId: string) {
   if (!ObjectId.isValid(orderId)) {
     throw new Error("Invalid order ID");
@@ -380,7 +509,6 @@ export async function refundOrderPayment(orderId: string) {
 
   const payments = database.collection("payments");
 
-  // Find both paid and previously refunded payment.
   const payment = await payments.findOne({
     orderId: orderObjectId,
     method: "stripe",
@@ -409,7 +537,6 @@ export async function refundOrderPayment(orderId: string) {
   let refund: Stripe.Refund;
 
   if (payment.status === "refunded") {
-    // Recovery: Stripe refund already exists.
     if (!payment.refundId) {
       throw new Error("Existing refund ID not found");
     }
@@ -420,7 +547,6 @@ export async function refundOrderPayment(orderId: string) {
       throw new Error("Only paid orders can be refunded");
     }
 
-    // Idempotency prevents duplicate Stripe refunds.
     refund = await stripe.refunds.create(
       {
         payment_intent: paymentIntentId,
@@ -437,7 +563,6 @@ export async function refundOrderPayment(orderId: string) {
 
   const refundDate = new Date();
 
-  // Update payment first. A retry can recover the order update.
   await payments.updateOne(
     {
       _id: payment._id,
@@ -453,7 +578,6 @@ export async function refundOrderPayment(orderId: string) {
     }
   );
 
-  // Confirm payment state before updating the order.
   const updatedPayment = await payments.findOne({
     _id: payment._id,
     status: "refunded",
@@ -464,7 +588,6 @@ export async function refundOrderPayment(orderId: string) {
     throw new Error("Payment refund database update failed");
   }
 
-  // This also repairs an order if a previous attempt failed here.
   const orderUpdate = await database.collection("orders").updateOne(
     {
       _id: orderObjectId,
@@ -499,4 +622,255 @@ export async function refundOrderPayment(orderId: string) {
     paymentStatus: "refunded",
     orderStatus: "refunded",
   };
+}
+
+export async function expireCheckoutPayment(
+  session: Stripe.Checkout.Session
+) {
+  const orderId = session.metadata?.orderId;
+  const buyerId = session.metadata?.buyerId;
+
+  // Ignore Stripe CLI fixture events without application metadata.
+  if (!orderId && !buyerId) {
+    console.log(
+      "Ignoring expired Checkout Session without order metadata:",
+      session.id
+    );
+
+    return { success: true, ignored: true };
+  }
+
+  if (
+    !orderId ||
+    !buyerId ||
+    !ObjectId.isValid(orderId) ||
+    !ObjectId.isValid(buyerId)
+  ) {
+    throw new Error("Invalid expired Checkout Session metadata");
+  }
+
+  const database = getDatabase();
+  const mongoSession = client.startSession();
+
+  const orderObjectId = new ObjectId(orderId);
+  const buyerObjectId = new ObjectId(buyerId);
+
+  try {
+    await mongoSession.withTransaction(async () => {
+      const orders = database.collection("orders");
+      const listings = database.collection("listings");
+
+      const order = await orders.findOne(
+        {
+          _id: orderObjectId,
+          buyerId: buyerObjectId,
+          stripeCheckoutSessionId: session.id,
+        },
+        { session: mongoSession }
+      );
+
+      // Duplicate webhook or order already processed.
+      if (
+        !order ||
+        order.paymentStatus !== "pending" ||
+        order.status !== "pending"
+      ) {
+        return;
+      }
+
+      const listingUpdate = await listings.updateOne(
+        {
+          _id: order.listingId,
+          status: "reserved",
+          reservedOrderId: orderObjectId,
+        },
+        {
+          $set: {
+            status: "approved",
+            updatedAt: new Date(),
+          },
+          $unset: {
+            reservedOrderId: "",
+            reservedAt: "",
+          },
+        },
+        { session: mongoSession }
+      );
+
+      if (listingUpdate.matchedCount === 0) {
+        throw new Error("Could not release listing reservation");
+      }
+
+      const orderUpdate = await orders.updateOne(
+        {
+          _id: orderObjectId,
+          buyerId: buyerObjectId,
+          stripeCheckoutSessionId: session.id,
+          paymentStatus: "pending",
+          status: "pending",
+        },
+        {
+          $set: {
+            status: "cancelled",
+            paymentStatus: "failed",
+            cancelledAt: new Date(),
+            cancellationReason: "checkout_session_expired",
+            updatedAt: new Date(),
+          },
+        },
+        { session: mongoSession }
+      );
+
+      if (orderUpdate.matchedCount === 0) {
+        throw new Error("Could not cancel expired order");
+      }
+    });
+
+    return { success: true };
+  } finally {
+    await mongoSession.endSession();
+  }
+}
+
+export async function cancelBuyerPendingOrder(
+  orderId: string,
+  buyerId: string
+) {
+  if (!ObjectId.isValid(orderId) || !ObjectId.isValid(buyerId)) {
+    throw new Error("Invalid order or buyer ID");
+  }
+
+  const database = getDatabase();
+  const stripe = getStripe();
+
+  const orderObjectId = new ObjectId(orderId);
+  const buyerObjectId = new ObjectId(buyerId);
+
+  const order = await database.collection("orders").findOne({
+    _id: orderObjectId,
+    buyerId: buyerObjectId,
+  });
+
+  if (!order) {
+    throw new Error("Order not found");
+  }
+
+  if (order.paymentStatus === "paid") {
+    throw new Error("Paid orders cannot be cancelled");
+  }
+
+  if (order.status !== "pending" || order.paymentStatus !== "pending") {
+    throw new Error("Order cannot be cancelled");
+  }
+
+  // If a Stripe session exists, expire it before cancelling.
+  if (order.stripeCheckoutSessionId) {
+    let stripeSession = await stripe.checkout.sessions.retrieve(
+      order.stripeCheckoutSessionId
+    );
+
+    if (stripeSession.status === "open") {
+      try {
+        await stripe.checkout.sessions.expire(stripeSession.id);
+      } catch {
+        // Retrieve again to safely handle a payment/cancellation race.
+      }
+
+      stripeSession = await stripe.checkout.sessions.retrieve(
+        order.stripeCheckoutSessionId
+      );
+    }
+
+    if (
+      stripeSession.status === "complete" &&
+      stripeSession.payment_status === "paid"
+    ) {
+      await completeCheckoutPayment(stripeSession);
+      throw new Error("Payment completed; paid orders cannot be cancelled");
+    }
+
+    if (stripeSession.status !== "expired") {
+      throw new Error("Checkout payment is still processing");
+    }
+
+    await expireCheckoutPayment(stripeSession);
+
+    return { success: true };
+  }
+
+  // No Checkout Session exists. Cancel order and release listing atomically.
+  const mongoSession = client.startSession();
+
+  try {
+    await mongoSession.withTransaction(async () => {
+      const orders = database.collection("orders");
+      const listings = database.collection("listings");
+
+      const currentOrder = await orders.findOne(
+        {
+          _id: orderObjectId,
+          buyerId: buyerObjectId,
+          status: "pending",
+          paymentStatus: "pending",
+          stripeCheckoutSessionId: { $exists: false },
+        },
+        { session: mongoSession }
+      );
+
+      if (!currentOrder) {
+        throw new Error("Order cannot be cancelled");
+      }
+
+      const listingUpdate = await listings.updateOne(
+        {
+          _id: currentOrder.listingId,
+          status: "reserved",
+          reservedOrderId: orderObjectId,
+        },
+        {
+          $set: {
+            status: "approved",
+            updatedAt: new Date(),
+          },
+          $unset: {
+            reservedOrderId: "",
+            reservedAt: "",
+          },
+        },
+        { session: mongoSession }
+      );
+
+      if (listingUpdate.matchedCount === 0) {
+        throw new Error("Could not release listing reservation");
+      }
+
+      const orderUpdate = await orders.updateOne(
+        {
+          _id: orderObjectId,
+          buyerId: buyerObjectId,
+          status: "pending",
+          paymentStatus: "pending",
+          stripeCheckoutSessionId: { $exists: false },
+        },
+        {
+          $set: {
+            status: "cancelled",
+            paymentStatus: "failed",
+            cancelledAt: new Date(),
+            cancellationReason: "buyer_cancelled",
+            updatedAt: new Date(),
+          },
+        },
+        { session: mongoSession }
+      );
+
+      if (orderUpdate.matchedCount === 0) {
+        throw new Error("Could not cancel order");
+      }
+    });
+
+    return { success: true };
+  } finally {
+    await mongoSession.endSession();
+  }
 }

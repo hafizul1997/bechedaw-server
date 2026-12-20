@@ -9,6 +9,7 @@ import { getDatabase } from "../../config/database.js";
 import {
   createSellerApplication,
   getSellerApplicationStatus,
+  getSellerStats,
 } from "./seller.service.js";
 import { updateSellerListing } from "../listing/listing.service.js";
 import { deleteSellerListing } from "../listing/listing.service.js";
@@ -38,7 +39,40 @@ const updateProfileSchema = z.object({
 }).strict().refine((data) => Object.keys(data).length > 0, {
   message: "At least one profile field is required",
 });
+// Get logged-in seller dashboard statistics
+sellerRouter.get(
+  "/stats",
+  requireAuth,
+  requireRole("seller"),
+  async (_req, res) => {
+    try {
+      const sellerId = res.locals.currentUser.id;
 
+      if (!ObjectId.isValid(sellerId)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid seller ID",
+        });
+        return;
+      }
+
+      const stats = await getSellerStats(sellerId);
+
+      res.status(200).json({
+        success: true,
+        message: "Seller statistics retrieved successfully",
+        data: stats,
+      });
+    } catch (error) {
+      console.error("Get seller statistics error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to retrieve seller statistics",
+      });
+    }
+  }
+);
 // Get logged-in seller profile
 sellerRouter.get(
   "/profile",

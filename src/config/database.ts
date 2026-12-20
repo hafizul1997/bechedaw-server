@@ -21,20 +21,39 @@ export async function connectDatabase(): Promise<void> {
 
     database = client.db("bechedaw");
     await database.command({ ping: 1 });
-await database.collection("sellerApplications").createIndex(
-  { userId: 1 },
-  {
-    unique: true,
-    partialFilterExpression: {
-      status: "pending",
-    },
-    name: "unique_pending_seller_application_per_user",
-  }
-);
 
-console.log("Seller application unique index created");
+    // Prevent duplicate pending seller applications.
+    await database.collection("sellerApplications").createIndex(
+      { userId: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { status: "pending" },
+        name: "unique_pending_seller_application_per_user",
+      }
+    );
+
+    // Prevent duplicate Stripe Checkout Session records.
+    await database.collection("payments").createIndex(
+      { stripeSessionId: 1 },
+      {
+        unique: true,
+        name: "unique_stripe_checkout_session",
+      }
+    );
+
+    // Allow only one successful payment per order.
+    await database.collection("payments").createIndex(
+      { orderId: 1 },
+      {
+        unique: true,
+        partialFilterExpression: { status: "paid" },
+        name: "unique_successful_payment_per_order",
+      }
+    );
+
+    console.log("Database indexes created successfully");
+
     isConnected = true;
-
     console.log("MongoDB connected successfully");
   } catch (error) {
     console.error("MongoDB connection failed:", error);

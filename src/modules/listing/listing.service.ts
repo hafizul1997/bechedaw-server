@@ -138,10 +138,10 @@ export async function deleteSellerListing(
   const sellerObjectId = new ObjectId(sellerId);
 
   const listing = await database.collection("listings").findOne({
-    _id: listingObjectId,
-    sellerId: sellerObjectId,
-    status: { $ne: "sold" },
-  });
+  _id: listingObjectId,
+  sellerId: sellerObjectId,
+  status: { $in: ["pending", "approved", "rejected"] },
+});
 
   if (!listing) {
     throw new Error(
@@ -158,11 +158,11 @@ export async function deleteSellerListing(
     throw new Error("Cannot delete a listing with existing orders");
   }
 
-  const result = await database.collection("listings").deleteOne({
-    _id: listingObjectId,
-    sellerId: sellerObjectId,
-    status: { $ne: "sold" },
-  });
+ const result = await database.collection("listings").deleteOne({
+  _id: listingObjectId,
+  sellerId: sellerObjectId,
+  status: { $in: ["pending", "approved", "rejected"] },
+});
 
   if (result.deletedCount === 0) {
     throw new Error(

@@ -12,6 +12,7 @@ import {
    markOrderDelivered,
 
 } from "./order.service.js";
+import { cancelBuyerPendingOrder } from "../payment/payment.service.js";
 const orderRouter = Router();
 
 const createOrderSchema = z.object({
@@ -232,6 +233,64 @@ orderRouter.patch(
       res.status(500).json({
         success: false,
         message: "Failed to update delivery status",
+      });
+    }
+  }
+);
+// Buyer cancels an unpaid pending order
+orderRouter.patch(
+  "/:id/cancel",
+  requireAuth,
+  requireRole("buyer"),
+  async (req, res) => {
+    try {
+      const orderId = Array.isArray(req.params.id)
+        ? req.params.id[0]
+        : req.params.id;
+
+      if (!orderId) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order ID",
+        });
+        return;
+      }
+
+      const buyerId = res.locals.currentUser.id;
+
+      const result = await cancelBuyerPendingOrder(orderId, buyerId);
+
+      res.status(200).json({
+        success: true,
+        message: "Order cancelled successfully",
+        data: result,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Order cancellation failed";
+
+      if (
+        message === "Invalid order or buyer ID" ||
+        message === "Order not found" ||
+        message === "Paid orders cannot be cancelled" ||
+        message === "Order cannot be cancelled" ||
+        message === "Checkout payment is still processing" ||
+        message === "Payment completed; paid orders cannot be cancelled" ||
+        message === "Could not release listing reservation" ||
+        message === "Could not cancel order"
+      ) {
+        res.status(400).json({
+          success: false,
+          message,
+        });
+        return;
+      }
+
+      console.error("Cancel buyer order error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to cancel order",
       });
     }
   }

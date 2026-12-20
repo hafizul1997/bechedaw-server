@@ -1,6 +1,6 @@
 
 import { ObjectId } from "mongodb";
-import { getDatabase } from "../../config/database.js";
+import { client, getDatabase } from "../../config/database.js";
 
 export interface CreateOrderInput {
   listingId: string;
@@ -26,53 +26,98 @@ export async function createOrder(input: CreateOrderInput) {
 
   const listingId = new ObjectId(input.listingId);
   const buyerId = new ObjectId(input.buyerId);
+  const orderId = new ObjectId();
 
-  const listing = await database.collection("listings").findOne({
-    _id: listingId,
-    status: "approved",
-  });
+  const session = client.startSession();
 
-  if (!listing) {
-    throw new Error("Listing not found or unavailable");
+  let createdOrder: Record<string, unknown> | null = null;
+
+  try {
+    await session.withTransaction(async () => {
+      const listing = await database.collection("listings").findOne(
+        {
+          _id: listingId,
+          status: "approved",
+        },
+        { session }
+      );
+
+      if (!listing) {
+        throw new Error("Listing not found or unavailable");
+      }
+
+      if (listing.sellerId.toString() === buyerId.toString()) {
+        throw new Error("You cannot order your own listing");
+      }
+
+      const buyer = await database.collection("user").findOne(
+        {
+          _id: buyerId,
+          role: "buyer",
+        },
+        { session }
+      );
+
+      if (!buyer) {
+        throw new Error("Buyer account not found");
+      }
+
+      const now = new Date();
+
+      // Atomically reserve the listing for this order.
+      const reservation = await database.collection("listings").updateOne(
+        {
+          _id: listingId,
+          status: "approved",
+        },
+        {
+          $set: {
+            status: "reserved",
+            reservedOrderId: orderId,
+            reservedAt: now,
+            updatedAt: now,
+          },
+        },
+        { session }
+      );
+
+      if (reservation.matchedCount === 0) {
+        throw new Error("Listing not found or unavailable");
+      }
+
+      const order = {
+        _id: orderId,
+        listingId,
+        buyerId,
+        sellerId: listing.sellerId,
+        listingSnapshot: {
+          title: listing.title,
+          image: listing.images?.[0] ?? null,
+          price: listing.price,
+        },
+        shippingDetails: input.shippingDetails,
+        amount: listing.price,
+        paymentStatus: "pending",
+        status: "pending",
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await database.collection("orders").insertOne(order, { session });
+
+      createdOrder = order;
+    });
+
+    if (!createdOrder) {
+      throw new Error("Order creation failed");
+    }
+
+    return createdOrder;
+  } finally {
+    await session.endSession();
   }
-
-  if (listing.sellerId.equals(buyerId)) {
-    throw new Error("You cannot order your own listing");
-  }
-
-  const buyer = await database.collection("user").findOne({
-    _id: buyerId,
-    role: "buyer",
-  });
-
-  if (!buyer) {
-    throw new Error("Buyer account not found");
-  }
-
-  const order = {
-    listingId,
-    buyerId,
-    sellerId: listing.sellerId,
-    listingSnapshot: {
-      title: listing.title,
-      image: listing.images?.[0] ?? null,
-      price: listing.price,
-    },
-    shippingDetails: input.shippingDetails,
-    amount: listing.price,
-    paymentStatus: "pending",
-    status: "pending",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
-
-  const result = await database.collection("orders").insertOne(order);
-
-  return {
-    _id: result.insertedId,
-    ...order,
-  };
 }
+
 export async function getBuyerOrders(buyerId: string) {
   const database = getDatabase();
 
@@ -90,6 +135,7 @@ export async function getBuyerOrders(buyerId: string) {
 
   return orders;
 }
+
 export async function getSellerSales(sellerId: string) {
   const database = getDatabase();
 
@@ -107,6 +153,7 @@ export async function getSellerSales(sellerId: string) {
 
   return sales;
 }
+
 export async function shipOrder(
   orderId: string,
   sellerId: string
@@ -145,6 +192,7 @@ export async function shipOrder(
     sellerId: new ObjectId(sellerId),
   });
 }
+
 export async function markOrderDelivered(
   orderId: string,
   buyerId: string

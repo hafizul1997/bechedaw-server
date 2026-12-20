@@ -76,3 +76,79 @@ export async function getSellerApplicationStatus(userId: string) {
 
   return application;
 }
+
+export async function getSellerStats(sellerId: string) {
+  const { ObjectId } = await import("mongodb");
+
+  if (!ObjectId.isValid(sellerId)) {
+    throw new Error("Invalid seller ID");
+  }
+
+  const database = getDatabase();
+  const sellerObjectId = new ObjectId(sellerId);
+
+  const [listingStats, orderStats] = await Promise.all([
+    database.collection("listings").aggregate([
+      { $match: { sellerId: sellerObjectId } },
+      {
+        $group: {
+          _id: null,
+          totalListings: { $sum: 1 },
+          pending: {
+            $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
+          },
+          approved: {
+            $sum: { $cond: [{ $eq: ["$status", "approved"] }, 1, 0] },
+          },
+          rejected: {
+            $sum: { $cond: [{ $eq: ["$status", "rejected"] }, 1, 0] },
+          },
+          sold: {
+            $sum: { $cond: [{ $eq: ["$status", "sold"] }, 1, 0] },
+          },
+        },
+      },
+    ]).toArray(),
+
+    database.collection("orders").aggregate([
+      { $match: { sellerId: sellerObjectId } },
+      {
+        $group: {
+          _id: null,
+          totalOrders: { $sum: 1 },
+          paidOrders: {
+            $sum: { $cond: [{ $eq: ["$paymentStatus", "paid"] }, 1, 0] },
+          },
+          completedOrders: {
+            $sum: { $cond: [{ $eq: ["$status", "delivered"] }, 1, 0] },
+          },
+          totalRevenue: {
+            $sum: {
+              $cond: [
+                { $eq: ["$paymentStatus", "paid"] },
+                "$amount",
+                0,
+              ],
+            },
+          },
+        },
+      },
+    ]).toArray(),
+  ]);
+
+  return {
+    listings: listingStats[0] ?? {
+      totalListings: 0,
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      sold: 0,
+    },
+    orders: orderStats[0] ?? {
+      totalOrders: 0,
+      paidOrders: 0,
+      completedOrders: 0,
+      totalRevenue: 0,
+    },
+  };
+}

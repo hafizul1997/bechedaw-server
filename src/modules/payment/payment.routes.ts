@@ -9,12 +9,12 @@ import { getStripe } from "../../config/stripe.js";
 import {
   createCheckoutSession,
   completeCheckoutPayment,
+  expireCheckoutPayment,
   getBuyerPaymentHistory,
   getSellerPaymentHistory,
   getAdminPaymentHistory,
   getAdminRevenueSummary,
-    refundOrderPayment,
-
+  refundOrderPayment,
 } from "./payment.service.js";
 
 const paymentRouter = Router();
@@ -327,14 +327,16 @@ paymentWebhookRouter.post(
     }
 
     try {
-      if (
-        event.type === "checkout.session.completed" ||
-        event.type === "checkout.session.async_payment_succeeded"
-      ) {
-        const session = event.data.object as Stripe.Checkout.Session;
-        await completeCheckoutPayment(session);
-      }
-
+     if (
+  event.type === "checkout.session.completed" ||
+  event.type === "checkout.session.async_payment_succeeded"
+) {
+  const session = event.data.object as Stripe.Checkout.Session;
+  await completeCheckoutPayment(session);
+} else if (event.type === "checkout.session.expired") {
+  const session = event.data.object as Stripe.Checkout.Session;
+  await expireCheckoutPayment(session);
+}
       res.status(200).json({
         success: true,
         received: true,

@@ -1,7 +1,7 @@
 
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
-import { jwt } from "better-auth/plugins";
+import { jwt, admin } from "better-auth/plugins";
 import { getDatabase } from "./config/database.js";
 
 export function createAuth() {
@@ -38,6 +38,6 @@ export function createAuth() {
       },
     },
 
-    plugins: [jwt()],
+    plugins: [jwt(), admin()],
   });
 }
