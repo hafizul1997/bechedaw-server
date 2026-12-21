@@ -2,7 +2,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { getDatabase } from "../config/database.js";
 
-type UserRole = "buyer" | "seller" | "admin";
+type UserRole = "buyer" | "user" | "seller" | "admin";
 
 export function requireRole(...allowedRoles: UserRole[]) {
   return async (
@@ -41,9 +41,34 @@ export function requireRole(...allowedRoles: UserRole[]) {
         return;
       }
 
-      const role = user.role as UserRole;
+     const storedRole = user.role;
 
-      if (!allowedRoles.includes(role)) {
+if (
+  storedRole !== "buyer" &&
+  storedRole !== "user" &&
+  storedRole !== "seller" &&
+  storedRole !== "admin"
+) {
+  res.status(403).json({
+    success: false,
+    message: "Invalid user role",
+  });
+  return;
+}
+
+const role = storedRole as UserRole;
+
+      const isBuyerRole = role === "buyer" || role === "user";
+      const hasBuyerAccess = allowedRoles.some(
+        (allowedRole) =>
+          allowedRole === "buyer" || allowedRole === "user"
+      );
+
+      const isAllowed =
+        (isBuyerRole && hasBuyerAccess) ||
+        allowedRoles.includes(role);
+
+      if (!isAllowed) {
         res.status(403).json({
           success: false,
           message: "You do not have permission to access this resource",

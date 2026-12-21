@@ -23,17 +23,53 @@ export function createAuth() {
 
     user: {
       additionalFields: {
-        role: {
+        accountType: {
           type: "string",
           required: false,
           defaultValue: "buyer",
-          input: false,
+          input: true,
         },
+
         sellerStatus: {
           type: "string",
           required: false,
           defaultValue: "none",
           input: false,
+        },
+      },
+    },
+
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (_user, context) => {
+            const body = context?.body;
+
+            const accountType =
+              body &&
+              typeof body === "object" &&
+              "accountType" in body
+                ? body.accountType
+                : undefined;
+
+            if (accountType === "seller") {
+              return {
+                data: {
+                  role: "seller",
+                  accountType: "seller",
+                  sellerStatus: "pending",
+                },
+              };
+            }
+
+            return {
+              data: {
+                role: "user",
+                accountType: "buyer",
+                sellerStatus: "none",
+              },
+            };
+          },
         },
       },
     },

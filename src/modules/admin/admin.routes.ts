@@ -131,9 +131,9 @@ adminRouter.patch(
             role: "seller",
             sellerStatus: "approved",
           },
-          {
+                  {
             $set: {
-              role: "buyer",
+              role: "user",
               sellerStatus: "none",
             },
           }
@@ -216,5 +216,20 @@ adminRouter.patch(
     }
   }
 );
-
+// Verify current admin
+adminRouter.get(
+  "/me",
+  requireAuth,
+  requireRole("admin"),
+  async (_req, res) => {
+    res.status(200).json({
+      success: true,
+      data: {
+        id: res.locals.currentUser.id,
+        email: res.locals.currentUser.email,
+        role: res.locals.currentUser.role,
+      },
+    });
+  }
+);
 export default adminRouter;

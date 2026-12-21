@@ -1,6 +1,6 @@
 
+import { ObjectId } from "mongodb";
 import { getDatabase } from "../../config/database.js";
-
 interface SellerApplicationInput {
   userId: string;
   businessName: string;
@@ -12,7 +12,6 @@ export async function createSellerApplication(
   input: SellerApplicationInput
 ) {
   const database = getDatabase();
-
   const applications = database.collection("sellerApplications");
 
   const existingApplication = await applications.findOne({
@@ -35,51 +34,41 @@ export async function createSellerApplication(
     createdAt: new Date(),
   };
 
-  
-try {
-  const result = await applications.insertOne(application);
+  try {
+    const result = await applications.insertOne(application);
 
-  return {
-    _id: result.insertedId,
-    ...application,
-  };
-} catch (error) {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === 11000
-  ) {
-    throw new Error(
-      "You already have a pending seller application"
-    );
+    return {
+      _id: result.insertedId,
+      ...application,
+    };
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === 11000
+    ) {
+      throw new Error(
+        "You already have a pending seller application"
+      );
+    }
+
+    throw error;
   }
-
-  throw error;
-}
-
 }
 
 export async function getSellerApplicationStatus(userId: string) {
   const database = getDatabase();
 
-  const application = await database
+  return await database
     .collection("sellerApplications")
     .findOne(
       { userId },
       { sort: { createdAt: -1 } }
     );
-
-  if (!application) {
-    return null;
-  }
-
-  return application;
 }
 
 export async function getSellerStats(sellerId: string) {
-  const { ObjectId } = await import("mongodb");
-
   if (!ObjectId.isValid(sellerId)) {
     throw new Error("Invalid seller ID");
   }

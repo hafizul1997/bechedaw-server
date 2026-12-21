@@ -50,10 +50,11 @@ export async function createOrder(input: CreateOrderInput) {
         throw new Error("You cannot order your own listing");
       }
 
+      // Support both new "user" and legacy "buyer" roles.
       const buyer = await database.collection("user").findOne(
         {
           _id: buyerId,
-          role: "buyer",
+          role: { $in: ["buyer", "user"] },
         },
         { session }
       );

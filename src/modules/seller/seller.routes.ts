@@ -1,5 +1,5 @@
 
-import { Router } from "express";
+import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
 
@@ -33,12 +33,93 @@ const updateListingSchema = z.object({
 }).refine((data) => Object.keys(data).length > 0, {
   message: "At least one field is required",
 });
+
 const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
   image: z.string().url().nullable().optional(),
 }).strict().refine((data) => Object.keys(data).length > 0, {
   message: "At least one profile field is required",
 });
+
+/**
+ * Allows a logged-in buyer or seller to check their seller application status.
+ * Unlike requireRole("seller"), this also allows pending and rejected sellers.
+ */
+async function requireApplicationStatusAccess(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const auth = res.locals.auth;
+
+    if (!auth || typeof auth.sub !== "string") {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    if (!ObjectId.isValid(auth.sub)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid user ID",
+      });
+      return;
+    }
+
+    const database = getDatabase();
+
+    const user = await database.collection("user").findOne(
+      { _id: new ObjectId(auth.sub) },
+      {
+        projection: {
+          role: 1,
+          sellerStatus: 1,
+        },
+      }
+    );
+
+    if (!user) {
+      res.status(401).json({
+        success: false,
+        message: "User not found",
+      });
+      return;
+    }
+
+    const allowedRoles = ["buyer", "user", "seller"];
+
+    if (
+      typeof user.role !== "string" ||
+      !allowedRoles.includes(user.role)
+    ) {
+      res.status(403).json({
+        success: false,
+        message: "You do not have permission to access this resource",
+      });
+      return;
+    }
+
+    res.locals.currentUser = {
+      id: auth.sub,
+      email: auth.email,
+      role: user.role,
+      sellerStatus: user.sellerStatus,
+    };
+
+    next();
+  } catch (error) {
+    console.error("Seller application access verification failed:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to verify application access",
+    });
+  }
+}
+
 // Get logged-in seller dashboard statistics
 sellerRouter.get(
   "/stats",
@@ -73,6 +154,7 @@ sellerRouter.get(
     }
   }
 );
+
 // Get logged-in seller profile
 sellerRouter.get(
   "/profile",
@@ -208,22 +290,16 @@ sellerRouter.patch(
     }
   }
 );
+
 // Get logged-in user's latest seller application status
+// Allows buyer, user, and pending/approved/rejected seller accounts.
 sellerRouter.get(
   "/application-status",
   requireAuth,
-  requireRole("buyer", "seller"),
+  requireApplicationStatusAccess,
   async (_req, res) => {
     try {
       const userId = res.locals.currentUser.id;
-
-      if (!ObjectId.isValid(userId)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid user ID",
-        });
-        return;
-      }
 
       const application = await getSellerApplicationStatus(userId);
 
@@ -252,6 +328,7 @@ sellerRouter.get(
 );
 
 // Submit seller application
+// Legacy buyer and new user roles are both accepted.
 sellerRouter.post(
   "/apply",
   requireAuth,
@@ -285,7 +362,8 @@ sellerRouter.post(
         _id: new ObjectId(userId),
       });
 
-      if (!user || user.role !== "buyer") {
+      // Support both old buyer accounts and new user accounts.
+      if (!user || !["buyer", "user"].includes(user.role)) {
         res.status(403).json({
           success: false,
           message: "Only buyers can apply to become sellers",
@@ -380,8 +458,6 @@ sellerRouter.delete(
     }
   }
 );
-
-// Get logged-in seller's own listings
 
 // Get logged-in seller's own listings with search, filter and pagination
 sellerRouter.get(
@@ -550,9 +626,11 @@ sellerRouter.patch(
       const message =
         error instanceof Error ? error.message : "Listing update failed";
 
-      if (message === "Invalid listing or seller ID" ||
-          message === "Invalid category ID" ||
-          message === "Category not found or inactive") {
+      if (
+        message === "Invalid listing or seller ID" ||
+        message === "Invalid category ID" ||
+        message === "Category not found or inactive"
+      ) {
         res.status(400).json({
           success: false,
           message,
