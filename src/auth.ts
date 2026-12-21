@@ -12,9 +12,10 @@ export function createAuth() {
 
     secret: process.env.BETTER_AUTH_SECRET,
 
-    trustedOrigins: [
-      process.env.CLIENT_URL || "http://localhost:3000",
-    ],
+   trustedOrigins: [
+  process.env.CLIENT_URL,
+  "http://localhost:3000",
+].filter((origin): origin is string => Boolean(origin)),
 
     emailAndPassword: {
       enabled: true,
