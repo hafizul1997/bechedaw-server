@@ -12,10 +12,19 @@ export function createAuth() {
 
     secret: process.env.BETTER_AUTH_SECRET,
 
-   trustedOrigins: [
-  process.env.CLIENT_URL,
-  "http://localhost:3000",
-].filter((origin): origin is string => Boolean(origin)),
+    trustedOrigins: [
+      process.env.CLIENT_URL,
+      "http://localhost:3000",
+    ].filter((origin): origin is string => Boolean(origin)),
+
+    advanced: {
+      defaultCookieAttributes: {
+        sameSite:
+          process.env.NODE_ENV === "production" ? "none" : "lax",
+        secure: process.env.NODE_ENV === "production",
+        httpOnly: true,
+      },
+    },
 
     emailAndPassword: {
       enabled: true,
