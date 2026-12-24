@@ -2,12 +2,8 @@
 import type { Request, Response, NextFunction } from "express";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 
-const baseURL =
-  process.env.BETTER_AUTH_URL || "http://localhost:5000";
-
-const JWKS = createRemoteJWKSet(
-  new URL(`${baseURL}/api/auth/jwks`)
-);
+// Initialize JWKS lazily, after dotenv has loaded.
+let JWKS: ReturnType<typeof createRemoteJWKSet> | undefined;
 
 export async function requireAuth(
   req: Request,
@@ -15,6 +11,16 @@ export async function requireAuth(
   next: NextFunction
 ): Promise<void> {
   try {
+    const baseURL = (
+      process.env.BETTER_AUTH_URL || "http://localhost:5000"
+    ).replace(/\/+$/, "");
+
+    if (!JWKS) {
+      JWKS = createRemoteJWKSet(
+        new URL(`${baseURL}/api/auth/jwks`)
+      );
+    }
+
     const authorization = req.headers.authorization;
 
     if (!authorization?.startsWith("Bearer ")) {
@@ -34,11 +40,14 @@ export async function requireAuth(
     });
 
     res.locals.auth = payload;
-
     next();
- } catch (error) {
-    console.error("Expected JWT issuer:", baseURL);
+  } catch (error) {
+    console.error(
+      "Expected JWT issuer:",
+      process.env.BETTER_AUTH_URL || "http://localhost:5000"
+    );
     console.error("JWT verification error:", error);
+
     res.status(401).json({
       success: false,
       message: "Invalid or expired token",
