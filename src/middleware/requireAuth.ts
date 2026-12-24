@@ -1,9 +1,9 @@
 
 import type { Request, Response, NextFunction } from "express";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createRemoteJWKSet, jwtVerify, decodeJwt } from "jose";
 
-// Initialize JWKS lazily, after dotenv has loaded.
 let JWKS: ReturnType<typeof createRemoteJWKSet> | undefined;
+let JWKS_URL: string | undefined;
 
 export async function requireAuth(
   req: Request,
@@ -13,13 +13,7 @@ export async function requireAuth(
   try {
     const baseURL = (
       process.env.BETTER_AUTH_URL || "http://localhost:5000"
-    ).replace(/\/+$/, "");
-
-    if (!JWKS) {
-      JWKS = createRemoteJWKSet(
-        new URL(`${baseURL}/api/auth/jwks`)
-      );
-    }
+    ).trim().replace(/\/+$/, "");
 
     const authorization = req.headers.authorization;
 
@@ -32,6 +26,26 @@ export async function requireAuth(
     }
 
     const token = authorization.slice(7);
+    const unverifiedPayload = decodeJwt(token);
+
+    // Diagnostic only: never use decoded claims for authentication.
+    console.log("JWT issuer comparison:", {
+      expected: JSON.stringify(baseURL),
+      actual: JSON.stringify(unverifiedPayload.iss),
+      matches: unverifiedPayload.iss === baseURL,
+      expectedLength: baseURL.length,
+      actualLength:
+        typeof unverifiedPayload.iss === "string"
+          ? unverifiedPayload.iss.length
+          : null,
+    });
+
+    const jwksURL = `${baseURL}/api/auth/jwks`;
+
+    if (!JWKS || JWKS_URL !== jwksURL) {
+      JWKS = createRemoteJWKSet(new URL(jwksURL));
+      JWKS_URL = jwksURL;
+    }
 
     const { payload } = await jwtVerify(token, JWKS, {
       issuer: baseURL,
@@ -42,10 +56,6 @@ export async function requireAuth(
     res.locals.auth = payload;
     next();
   } catch (error) {
-    console.error(
-      "Expected JWT issuer:",
-      process.env.BETTER_AUTH_URL || "http://localhost:5000"
-    );
     console.error("JWT verification error:", error);
 
     res.status(401).json({
