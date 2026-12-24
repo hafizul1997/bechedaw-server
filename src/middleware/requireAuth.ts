@@ -36,9 +36,9 @@ export async function requireAuth(
     res.locals.auth = payload;
 
     next();
-  } catch (error) {
+ } catch (error) {
+    console.error("Expected JWT issuer:", baseURL);
     console.error("JWT verification error:", error);
-
     res.status(401).json({
       success: false,
       message: "Invalid or expired token",
