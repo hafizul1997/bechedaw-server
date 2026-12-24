@@ -82,11 +82,11 @@ paymentRouter.post(
     try {
       const sessionId = req.body?.sessionId;
 
-     if (
-  typeof sessionId !== "string" ||
-  !sessionId.startsWith("cs_") ||
-  sessionId.length < 10
-)  {
+      if (
+        typeof sessionId !== "string" ||
+        !sessionId.startsWith("cs_") ||
+        sessionId.length < 10
+      ) {
         res.status(400).json({
           success: false,
           message: "Invalid Stripe Checkout Session ID",
@@ -135,6 +135,7 @@ paymentRouter.post(
     }
   }
 );
+
 // Buyer payment history
 paymentRouter.get(
   "/my-payments",
@@ -147,9 +148,10 @@ paymentRouter.get(
         {
           page: Number(req.query.page) || 1,
           limit: Number(req.query.limit) || 10,
-          status: typeof req.query.status === "string"
-            ? req.query.status
-            : undefined,
+          status:
+            typeof req.query.status === "string"
+              ? req.query.status
+              : undefined,
         }
       );
 
@@ -159,6 +161,7 @@ paymentRouter.get(
       });
     } catch (error) {
       console.error("Buyer payment history error:", error);
+
       res.status(500).json({
         success: false,
         message: "Failed to fetch payment history",
@@ -179,9 +182,10 @@ paymentRouter.get(
         {
           page: Number(req.query.page) || 1,
           limit: Number(req.query.limit) || 10,
-          status: typeof req.query.status === "string"
-            ? req.query.status
-            : undefined,
+          status:
+            typeof req.query.status === "string"
+              ? req.query.status
+              : undefined,
         }
       );
 
@@ -191,6 +195,7 @@ paymentRouter.get(
       });
     } catch (error) {
       console.error("Seller payment history error:", error);
+
       res.status(500).json({
         success: false,
         message: "Failed to fetch sales payment history",
@@ -209,9 +214,10 @@ paymentRouter.get(
       const result = await getAdminPaymentHistory({
         page: Number(req.query.page) || 1,
         limit: Number(req.query.limit) || 10,
-        status: typeof req.query.status === "string"
-          ? req.query.status
-          : undefined,
+        status:
+          typeof req.query.status === "string"
+            ? req.query.status
+            : undefined,
       });
 
       const revenue = await getAdminRevenueSummary();
@@ -225,6 +231,7 @@ paymentRouter.get(
       });
     } catch (error) {
       console.error("Admin transactions error:", error);
+
       res.status(500).json({
         success: false,
         message: "Failed to fetch admin transactions",
@@ -260,9 +267,8 @@ paymentRouter.post(
         data: result,
       });
     } catch (error) {
-      const message = error instanceof Error
-        ? error.message
-        : "Refund failed";
+      const message =
+        error instanceof Error ? error.message : "Refund failed";
 
       if (
         message === "Invalid order ID" ||
@@ -310,6 +316,7 @@ paymentWebhookRouter.post(
 
     let event: Stripe.Event;
 
+    // Verify Stripe webhook signature
     try {
       event = getStripe().webhooks.constructEvent(
         req.body as Buffer,
@@ -326,17 +333,29 @@ paymentWebhookRouter.post(
       return;
     }
 
+    // Process verified Stripe events
     try {
-     if (
-  event.type === "checkout.session.completed" ||
-  event.type === "checkout.session.async_payment_succeeded"
-) {
-  const session = event.data.object as Stripe.Checkout.Session;
-  await completeCheckoutPayment(session);
-} else if (event.type === "checkout.session.expired") {
-  const session = event.data.object as Stripe.Checkout.Session;
-  await expireCheckoutPayment(session);
-}
+      if (
+        event.type === "checkout.session.completed" ||
+        event.type === "checkout.session.async_payment_succeeded"
+      ) {
+        const session = event.data.object as Stripe.Checkout.Session;
+
+        // Ignore Stripe CLI fixtures without Bechedaw order metadata.
+        if (!session.metadata?.orderId && !session.metadata?.buyerId) {
+          console.log(
+            "Ignoring Stripe Checkout event without application metadata:",
+            session.id
+          );
+        } else {
+          await completeCheckoutPayment(session);
+        }
+      } else if (event.type === "checkout.session.expired") {
+        const session = event.data.object as Stripe.Checkout.Session;
+
+        await expireCheckoutPayment(session);
+      }
+
       res.status(200).json({
         success: true,
         received: true,
