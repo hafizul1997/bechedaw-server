@@ -202,8 +202,8 @@ listingRouter.get("/:id", async (req, res) => {
 
     const result = await listings.updateOne(
       {
-        _id: listingId,
-        status: "approved",
+         _id: listingId,
+  status: { $in: ["approved", "sold"] },
       },
       {
         $inc: { views: 1 },
@@ -218,10 +218,10 @@ listingRouter.get("/:id", async (req, res) => {
       return;
     }
 
-    const listing = await listings.findOne({
-      _id: listingId,
-      status: "approved",
-    });
+   const listing = await listings.findOne({
+  _id: listingId,
+  status: { $in: ["approved", "sold"] },
+});
 
     res.status(200).json({
       success: true,
