@@ -50,7 +50,14 @@ export async function connectDatabase(): Promise<void> {
         name: "unique_successful_payment_per_order",
       }
     );
-
+            // Allow only one review per order.
+    await database.collection("reviews").createIndex(
+      { orderId: 1 },
+      {
+        unique: true,
+        name: "unique_review_per_order",
+      }
+    );
     console.log("Database indexes created successfully");
 
     isConnected = true;
@@ -60,7 +67,6 @@ export async function connectDatabase(): Promise<void> {
     throw error;
   }
 }
-
 export function getDatabase(): Db {
   if (!database || !isConnected) {
     throw new Error("Database is not connected");

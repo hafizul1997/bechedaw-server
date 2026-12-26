@@ -1,4 +1,4 @@
-
+﻿
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
@@ -332,7 +332,7 @@ sellerRouter.get(
 sellerRouter.post(
   "/apply",
   requireAuth,
-  requireRole("buyer"),
+  requireApplicationStatusAccess,
   async (req, res) => {
     try {
       const validation = applicationSchema.safeParse(req.body);
@@ -363,7 +363,12 @@ sellerRouter.post(
       });
 
       // Support both old buyer accounts and new user accounts.
-      if (!user || !["buyer", "user"].includes(user.role)) {
+      const canApply = user && (
+        ["buyer", "user"].includes(user.role) ||
+        (user.role === "seller" && user.sellerStatus === "pending")
+      );
+
+      if (!canApply) {
         res.status(403).json({
           success: false,
           message: "Only buyers can apply to become sellers",
