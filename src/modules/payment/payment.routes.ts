@@ -19,6 +19,19 @@ import {
 
 const paymentRouter = Router();
 
+function parseOptionalNumberQuery(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim() === "") {
+    return Number.NaN;
+  }
+  return Number(value);
+}
+
+function parseOptionalStringQuery(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  return typeof value === "string" ? value : "";
+}
+
 // Buyer creates a Stripe Checkout Session
 paymentRouter.post(
   "/checkout/:orderId",
@@ -146,12 +159,9 @@ paymentRouter.get(
       const result = await getBuyerPaymentHistory(
         res.locals.currentUser.id,
         {
-          page: Number(req.query.page) || 1,
-          limit: Number(req.query.limit) || 10,
-          status:
-            typeof req.query.status === "string"
-              ? req.query.status
-              : undefined,
+          page: parseOptionalNumberQuery(req.query.page),
+          limit: parseOptionalNumberQuery(req.query.limit),
+          status: parseOptionalStringQuery(req.query.status),
         }
       );
 
@@ -160,6 +170,19 @@ paymentRouter.get(
         data: result,
       });
     } catch (error) {
+      if (
+        error instanceof Error &&
+        (
+          error.message === "Invalid payment history pagination" ||
+          error.message === "Invalid payment status filter"
+        )
+      ) {
+        res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+        return;
+      }
       console.error("Buyer payment history error:", error);
 
       res.status(500).json({
@@ -180,12 +203,9 @@ paymentRouter.get(
       const result = await getSellerPaymentHistory(
         res.locals.currentUser.id,
         {
-          page: Number(req.query.page) || 1,
-          limit: Number(req.query.limit) || 10,
-          status:
-            typeof req.query.status === "string"
-              ? req.query.status
-              : undefined,
+          page: parseOptionalNumberQuery(req.query.page),
+          limit: parseOptionalNumberQuery(req.query.limit),
+          status: parseOptionalStringQuery(req.query.status),
         }
       );
 
@@ -194,6 +214,19 @@ paymentRouter.get(
         data: result,
       });
     } catch (error) {
+      if (
+        error instanceof Error &&
+        (
+          error.message === "Invalid payment history pagination" ||
+          error.message === "Invalid payment status filter"
+        )
+      ) {
+        res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+        return;
+      }
       console.error("Seller payment history error:", error);
 
       res.status(500).json({
@@ -212,12 +245,9 @@ paymentRouter.get(
   async (req, res) => {
     try {
       const result = await getAdminPaymentHistory({
-        page: Number(req.query.page) || 1,
-        limit: Number(req.query.limit) || 10,
-        status:
-          typeof req.query.status === "string"
-            ? req.query.status
-            : undefined,
+        page: parseOptionalNumberQuery(req.query.page),
+        limit: parseOptionalNumberQuery(req.query.limit),
+        status: parseOptionalStringQuery(req.query.status),
       });
 
       const revenue = await getAdminRevenueSummary();
@@ -230,6 +260,19 @@ paymentRouter.get(
         },
       });
     } catch (error) {
+      if (
+        error instanceof Error &&
+        (
+          error.message === "Invalid payment history pagination" ||
+          error.message === "Invalid payment status filter"
+        )
+      ) {
+        res.status(400).json({
+          success: false,
+          message: error.message,
+        });
+        return;
+      }
       console.error("Admin transactions error:", error);
 
       res.status(500).json({

@@ -333,9 +333,33 @@ async function getPaymentHistory(
 ) {
   const database = getDatabase();
 
-  const page = Math.max(1, Number(options.page) || 1);
-  const limit = Math.min(100, Math.max(1, Number(options.limit) || 10));
+  const page = options.page === undefined ? 1 : Number(options.page);
+  const limit = options.limit === undefined ? 10 : Number(options.limit);
+
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  ) {
+    throw new Error("Invalid payment history pagination");
+  }
+
   const skip = (page - 1) * limit;
+
+  if (!Number.isSafeInteger(skip)) {
+    throw new Error("Invalid payment history pagination");
+  }
+
+  const allowedStatuses = ["pending", "paid", "failed", "refunded"];
+
+  if (
+    options.status !== undefined &&
+    !allowedStatuses.includes(options.status)
+  ) {
+    throw new Error("Invalid payment status filter");
+  }
 
   const match: Document = {};
 
