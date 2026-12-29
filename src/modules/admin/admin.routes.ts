@@ -1,6 +1,5 @@
 
 import { Router } from "express";
-import { fromNodeHeaders } from "better-auth/node";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
 
@@ -377,6 +376,10 @@ adminRouter.get(
   }
 );
 
+// Escape regex input to prevent regex injection
+const escapeRegex = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 // List users for admin management
 adminRouter.get(
   "/users",
@@ -390,53 +393,61 @@ adminRouter.get(
         ? req.query.search.trim().slice(0, 100)
         : "";
 
-      const auth = req.app.locals.auth;
+      const database = getDatabase();
+      const usersCollection = database.collection("user");
 
-      if (!auth) {
-        res.status(500).json({
-          success: false,
-          message: "Authentication service unavailable",
-        });
-        return;
-      }
+      const filter = search
+        ? {
+            email: {
+              $regex: escapeRegex(search),
+              $options: "i",
+            },
+          }
+        : {};
 
-      const result = await auth.api.listUsers({
-        query: {
-          limit,
-          offset: (page - 1) * limit,
-          ...(search
-            ? {
-                searchValue: search,
-                searchField: "email",
-                searchOperator: "contains",
-              }
-            : {}),
-        },
-        headers: fromNodeHeaders(req.headers),
-      });
-
-      const users = result.users.map((user: any) => ({
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        image: user.image ?? null,
-        role: user.role ?? "user",
-        accountType: user.accountType ?? "buyer",
-        sellerStatus: user.sellerStatus ?? "none",
-        banned: user.banned ?? false,
-        banReason: user.banReason ?? null,
-        banExpires: user.banExpires ?? null,
-        createdAt: user.createdAt,
-      }));
+      const [users, total] = await Promise.all([
+        usersCollection
+          .find(filter, {
+            projection: {
+              name: 1,
+              email: 1,
+              image: 1,
+              role: 1,
+              accountType: 1,
+              sellerStatus: 1,
+              banned: 1,
+              banReason: 1,
+              banExpires: 1,
+              createdAt: 1,
+            },
+          })
+          .sort({ createdAt: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .toArray(),
+        usersCollection.countDocuments(filter),
+      ]);
 
       res.status(200).json({
         success: true,
-        data: users,
+        data: users.map((user) => ({
+          id: user._id.toString(),
+          name: user.name,
+          email: user.email,
+          image: user.image ?? null,
+          role: user.role ?? "user",
+          accountType: user.accountType ?? "buyer",
+          sellerStatus: user.sellerStatus ?? "none",
+          banned: user.banned ?? false,
+          banReason: user.banReason ?? null,
+          banExpires: user.banExpires ?? null,
+          createdAt: user.createdAt,
+        })),
         pagination: {
           page,
           limit,
-          total: result.total,
-          totalPages: Math.ceil(result.total / limit),
+          total,
+          totalPages: Math.ceil(total / limit),
         },
       });
     } catch (error) {
@@ -456,7 +467,7 @@ const adminBanSchema = z.object({
   durationSeconds: z.number().int().positive().max(31536000).optional(),
 });
 
-// Ban user
+// Ban user and revoke all active sessions
 adminRouter.post(
   "/users/ban",
   requireAuth,
@@ -492,8 +503,12 @@ adminRouter.post(
         return;
       }
 
-      const target = await getDatabase().collection("user").findOne(
-        { _id: new ObjectId(userId) },
+      const database = getDatabase();
+      const objectId = new ObjectId(userId);
+      const usersCollection = database.collection("user");
+
+      const target = await usersCollection.findOne(
+        { _id: objectId },
         { projection: { role: 1 } }
       );
 
@@ -513,34 +528,45 @@ adminRouter.post(
         return;
       }
 
-      const auth = req.app.locals.auth;
+      const now = new Date();
+      const banExpires = durationSeconds
+        ? new Date(now.getTime() + durationSeconds * 1000)
+        : null;
 
-      if (!auth) {
-        res.status(500).json({
+      const result = await usersCollection.updateOne(
+        { _id: objectId, role: { $ne: "admin" } },
+        {
+          $set: {
+            banned: true,
+            banReason: reason,
+            banExpires,
+            updatedAt: now,
+          },
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        res.status(403).json({
           success: false,
-          message: "Authentication service unavailable",
+          message: "User cannot be banned",
         });
         return;
       }
 
-      const result = await auth.api.banUser({
-        body: {
-          userId,
-          banReason: reason,
-          ...(durationSeconds ? { banExpiresIn: durationSeconds } : {}),
-        },
-        headers: fromNodeHeaders(req.headers),
+      // Better Auth Mongo adapter stores session.userId as ObjectId.
+      await database.collection("session").deleteMany({
+        userId: objectId,
       });
 
       res.status(200).json({
         success: true,
         message: "User banned successfully",
         data: {
-          id: result.user.id,
-          email: result.user.email,
-          banned: result.user.banned,
-          banReason: result.user.banReason,
-          banExpires: result.user.banExpires,
+          id: userId,
+          email: target.email,
+          banned: true,
+          banReason: reason,
+          banExpires,
         },
       });
     } catch (error) {
@@ -572,21 +598,13 @@ adminRouter.post(
         return;
       }
 
-      const { userId } = parsed.data;
+      const userId = parsed.data.userId;
+      const objectId = new ObjectId(userId);
+      const usersCollection = getDatabase().collection("user");
 
-      const auth = req.app.locals.auth;
-
-      if (!auth) {
-        res.status(500).json({
-          success: false,
-          message: "Authentication service unavailable",
-        });
-        return;
-      }
-
-      const target = await getDatabase().collection("user").findOne(
-        { _id: new ObjectId(userId) },
-        { projection: { _id: 1, banned: 1 } }
+      const target = await usersCollection.findOne(
+        { _id: objectId },
+        { projection: { _id: 1, email: 1, banned: 1 } }
       );
 
       if (!target) {
@@ -605,18 +623,33 @@ adminRouter.post(
         return;
       }
 
-      const result = await auth.api.unbanUser({
-        body: { userId },
-        headers: fromNodeHeaders(req.headers),
-      });
+      const result = await usersCollection.updateOne(
+        { _id: objectId, banned: true },
+        {
+          $set: {
+            banned: false,
+            banExpires: null,
+            banReason: null,
+            updatedAt: new Date(),
+          },
+        }
+      );
+
+      if (result.matchedCount === 0) {
+        res.status(409).json({
+          success: false,
+          message: "User ban status has changed. Please refresh.",
+        });
+        return;
+      }
 
       res.status(200).json({
         success: true,
         message: "User unbanned successfully",
         data: {
-          id: result.user.id,
-          email: result.user.email,
-          banned: result.user.banned,
+          id: userId,
+          email: target.email,
+          banned: false,
         },
       });
     } catch (error) {
