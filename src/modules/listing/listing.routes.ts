@@ -65,10 +65,15 @@ listingRouter.get("/", async (req, res) => {
     const pageNumber = Number(page);
     const limitNumber = Number(limit);
 
+    const paginationOffset = (pageNumber - 1) * limitNumber;
+
     if (
+      !Number.isSafeInteger(pageNumber) ||
+      !Number.isSafeInteger(limitNumber) ||
       pageNumber < 1 ||
       limitNumber < 1 ||
-      limitNumber > 50
+      limitNumber > 50 ||
+      !Number.isSafeInteger(paginationOffset)
     ) {
       res.status(400).json({
         success: false,
