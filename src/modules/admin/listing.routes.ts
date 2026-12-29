@@ -3,7 +3,7 @@ import { ObjectId } from "mongodb";
 
 import { requireAuth } from "../../middleware/requireAuth.js";
 import { requireRole } from "../../middleware/requireRole.js";
-import { getDatabase } from "../../config/database.js";
+import { client, getDatabase } from "../../config/database.js";
 
 const adminListingRouter = Router();
 
@@ -155,25 +155,64 @@ adminListingRouter.delete(
   requireAuth,
   requireRole("admin"),
   async (req, res) => {
+    const id = req.params.id;
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid listing ID",
+      });
+      return;
+    }
+
+    const database = getDatabase();
+    const listingId = new ObjectId(id);
+    const session = client.startSession();
+
+    let outcome: "deleted" | "not-found" | "protected" | "has-orders" =
+      "not-found";
+
     try {
-      const id = req.params.id;
+      await session.withTransaction(async () => {
+        outcome = "not-found";
 
-      if (typeof id !== "string" || !ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid listing ID",
-        });
-        return;
-      }
+        const listing = await database.collection("listings").findOne(
+          { _id: listingId },
+          { session }
+        );
 
-      const database = getDatabase();
-      const listingId = new ObjectId(id);
+        if (!listing) {
+          outcome = "not-found";
+          return;
+        }
 
-      const listing = await database.collection("listings").findOne({
-        _id: listingId,
+        if (!["pending", "approved", "rejected"].includes(listing.status)) {
+          outcome = "protected";
+          return;
+        }
+
+        const existingOrder = await database.collection("orders").findOne(
+          { listingId },
+          { session }
+        );
+
+        if (existingOrder) {
+          outcome = "has-orders";
+          return;
+        }
+
+        const result = await database.collection("listings").deleteOne(
+          {
+            _id: listingId,
+            status: { $in: ["pending", "approved", "rejected"] },
+          },
+          { session }
+        );
+
+        outcome = result.deletedCount === 1 ? "deleted" : "not-found";
       });
 
-      if (!listing) {
+      if (outcome === "not-found") {
         res.status(404).json({
           success: false,
           message: "Listing not found",
@@ -181,27 +220,18 @@ adminListingRouter.delete(
         return;
       }
 
-      // Preserve order and payment history
-      const existingOrder = await database.collection("orders").findOne({
-        listingId,
-      });
+      if (outcome === "protected") {
+        res.status(409).json({
+          success: false,
+          message: "Reserved or sold listings cannot be deleted",
+        });
+        return;
+      }
 
-      if (existingOrder) {
+      if (outcome === "has-orders") {
         res.status(409).json({
           success: false,
           message: "Cannot delete a listing with existing orders",
-        });
-        return;
-      }
-
-      const result = await database.collection("listings").deleteOne({
-        _id: listingId,
-      });
-
-      if (result.deletedCount === 0) {
-        res.status(404).json({
-          success: false,
-          message: "Listing not found",
         });
         return;
       }
@@ -217,6 +247,8 @@ adminListingRouter.delete(
         success: false,
         message: "Failed to delete listing",
       });
+    } finally {
+      await session.endSession();
     }
   }
 );
