@@ -1,5 +1,5 @@
-﻿import { ObjectId } from "mongodb";
-import { getDatabase } from "../../config/database.js";
+import { ObjectId } from "mongodb";
+import { client, getDatabase } from "../../config/database.js";
 
 export interface CreateCategoryInput {
   name: string;
@@ -115,24 +115,48 @@ export async function deleteCategory(categoryId: string) {
   }
 
   const database = getDatabase();
-  const categories = database.collection("categories");
   const objectId = new ObjectId(categoryId);
+  const session = client.startSession();
 
-  const category = await categories.findOne({ _id: objectId });
+  try {
+    await session.withTransaction(async () => {
+      // Use the same lock as createListing to serialize category operations.
+      await database.collection("categoryLocks").updateOne(
+        { _id: objectId },
+        { $inc: { version: 1 } },
+        { upsert: true, session }
+      );
 
-  if (!category) {
-    throw new Error("Category not found");
+      const category = await database.collection("categories").findOne(
+        { _id: objectId },
+        { session }
+      );
+
+      if (!category) {
+        throw new Error("Category not found");
+      }
+
+      const linkedListing = await database.collection("listings").findOne(
+        { categoryId: objectId },
+        { session }
+      );
+
+      if (linkedListing) {
+        throw new Error("Cannot delete a category that has linked listings");
+      }
+
+      const result = await database.collection("categories").deleteOne(
+        { _id: objectId },
+        { session }
+      );
+
+      if (result.deletedCount !== 1) {
+        throw new Error("Category deletion failed");
+      }
+    });
+
+    return true;
+  } finally {
+    await session.endSession();
   }
-
-  const linkedListing = await database.collection("listings").findOne({
-    categoryId: objectId,
-  });
-
-  if (linkedListing) {
-    throw new Error("Cannot delete a category that has linked listings");
-  }
-
-  await categories.deleteOne({ _id: objectId });
-
-  return true;
 }
