@@ -148,4 +148,76 @@ adminListingRouter.patch(
   }
 );
 
+
+// Delete a listing (Admin only)
+adminListingRouter.delete(
+  "/:id",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const id = req.params.id;
+
+      if (typeof id !== "string" || !ObjectId.isValid(id)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid listing ID",
+        });
+        return;
+      }
+
+      const database = getDatabase();
+      const listingId = new ObjectId(id);
+
+      const listing = await database.collection("listings").findOne({
+        _id: listingId,
+      });
+
+      if (!listing) {
+        res.status(404).json({
+          success: false,
+          message: "Listing not found",
+        });
+        return;
+      }
+
+      // Preserve order and payment history
+      const existingOrder = await database.collection("orders").findOne({
+        listingId,
+      });
+
+      if (existingOrder) {
+        res.status(409).json({
+          success: false,
+          message: "Cannot delete a listing with existing orders",
+        });
+        return;
+      }
+
+      const result = await database.collection("listings").deleteOne({
+        _id: listingId,
+      });
+
+      if (result.deletedCount === 0) {
+        res.status(404).json({
+          success: false,
+          message: "Listing not found",
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Listing deleted successfully",
+      });
+    } catch (error) {
+      console.error("Admin delete listing error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Failed to delete listing",
+      });
+    }
+  }
+);
 export default adminListingRouter;

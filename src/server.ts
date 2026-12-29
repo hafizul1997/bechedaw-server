@@ -20,6 +20,7 @@ import paymentRouter from "./modules/payment/payment.routes.js";
 import { paymentWebhookRouter } from "./modules/payment/payment.routes.js";
 import aiRouter from "./modules/ai/ai.routes.js";
 import reviewRouter from "./modules/review/review.routes.js";
+import uploadRouter from "./modules/upload/upload.routes.js";
 dotenv.config();
 
 const app = express();
@@ -66,6 +67,7 @@ app.use(express.json());
     app.use("/api/payments", paymentRouter);
     app.use("/api/ai", aiRouter);
     app.use("/api/reviews", reviewRouter);
+    app.use("/api/uploads", uploadRouter);
 // Test route to verify server is running
     app.get("/api/health", (_req, res) => {
       res.status(200).json({

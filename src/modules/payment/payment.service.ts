@@ -339,7 +339,11 @@ async function getPaymentHistory(
 
   const match: Document = {};
 
-  if (ownerField && ownerId && ObjectId.isValid(ownerId)) {
+  if (ownerField !== null) {
+    if (!ownerId || !ObjectId.isValid(ownerId)) {
+      throw new Error("Invalid payment history owner ID");
+    }
+
     match[ownerField] = new ObjectId(ownerId);
   }
 

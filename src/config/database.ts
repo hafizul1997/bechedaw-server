@@ -22,6 +22,15 @@ export async function connectDatabase(): Promise<void> {
     database = client.db("bechedaw");
     await database.command({ ping: 1 });
 
+    // Prevent duplicate category names regardless of letter case.
+    await database.collection("categories").createIndex(
+      { name: 1 },
+      {
+        unique: true,
+        collation: { locale: "en", strength: 2 },
+        name: "unique_category_name_case_insensitive",
+      }
+    );
     // Prevent duplicate pending seller applications.
     await database.collection("sellerApplications").createIndex(
       { userId: 1 },

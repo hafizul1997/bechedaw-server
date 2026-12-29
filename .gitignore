@@ -22,3 +22,15 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Local diagnostic and admin maintenance scripts
+/check-*.ts
+/inspect-auth-records.ts
+/promote-workflow-admin.ts
+/seller-staged-review.txt
+
+# Local backups
+*.backup
+*.admin-profile-backup
+# Local admin promotion script
+/src/scripts/promoteAnalyticsAdmin.ts

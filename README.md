@@ -1,4 +1,4 @@
-# Bechedaw Marketplace — Backend API
+# Bechedaw Marketplace - Backend API
 
 The Bechedaw backend provides the REST API and business logic for a role-based online marketplace. It integrates MongoDB, Better Auth, Stripe payments and the Google Gemini API.
 
@@ -6,7 +6,7 @@ The Bechedaw backend provides the REST API and business logic for a role-based o
 
 - **API base URL:** https://bechedaw-server-iv2i.onrender.com
 - **Health check:** https://bechedaw-server-iv2i.onrender.com/api/health
-- **Frontend:** https://bechedaw-client-git-main-hafizul1.vercel.app/
+- **Frontend:** https://bechedaw-client-one.vercel.app/
 
 ## Technology Stack
 
@@ -124,6 +124,9 @@ Create a `.env` file in the project root. Add the following variables:
 | `BETTER_AUTH_SECRET` | Secret used by Better Auth |
 | `BETTER_AUTH_URL` | Public/base URL of the backend auth server |
 | `GEMINI_API_KEY` | Google Gemini API key |
+| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name |
+| `CLOUDINARY_API_KEY` | Cloudinary API key |
+| `CLOUDINARY_API_SECRET` | Cloudinary API secret |
 | `STRIPE_CURRENCY` | Currency used for Stripe payments |
 | `STRIPE_SECRET_KEY` | Stripe secret API key |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret |
@@ -138,6 +141,9 @@ MONGODB_URI=your_mongodb_connection_string
 BETTER_AUTH_SECRET=replace_with_a_long_random_secret
 BETTER_AUTH_URL=http://localhost:5000
 GEMINI_API_KEY=your_gemini_api_key
+CLOUDINARY_CLOUD_NAME=your_cloudinary_cloud_name
+CLOUDINARY_API_KEY=your_cloudinary_api_key
+CLOUDINARY_API_SECRET=your_cloudinary_api_secret
 STRIPE_CURRENCY=aed
 STRIPE_SECRET_KEY=your_stripe_secret_key
 STRIPE_WEBHOOK_SECRET=your_stripe_webhook_secret
