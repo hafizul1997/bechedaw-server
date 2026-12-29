@@ -5,8 +5,7 @@ import { ObjectId } from "mongodb";
 
 import { requireAuth } from "../../middleware/requireAuth.js";
 import { requireRole } from "../../middleware/requireRole.js";
-import { getDatabase } from "../../config/database.js";
-
+import { client, getDatabase } from "../../config/database.js";
 const adminRouter = Router();
 
 // Get all seller applications
@@ -43,121 +42,127 @@ adminRouter.patch(
   requireAuth,
   requireRole("admin"),
   async (req, res) => {
+    const id = req.params.id;
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({ success: false, message: "Invalid application ID" });
+      return;
+    }
+
+    const database = getDatabase();
+    const applications = database.collection("sellerApplications");
+    const users = database.collection("user");
+    const applicationId = new ObjectId(id);
+    const reviewSession = client.startSession();
+
     try {
-      const id = req.params.id;
-
-      if (typeof id !== "string" || !ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid application ID",
-        });
-        return;
-      }
-
-      const database = getDatabase();
-      const applications = database.collection("sellerApplications");
-
-      const application = await applications.findOne({
-        _id: new ObjectId(id),
-      });
-
-      if (!application) {
-        res.status(404).json({
-          success: false,
-          message: "Seller application not found",
-        });
-        return;
-      }
-
-      if (application.status !== "pending") {
-        res.status(409).json({
-          success: false,
-          message: "This application has already been reviewed",
-        });
-        return;
-      }
-
-      const userId = application.userId;
-
-      if (
-        typeof userId !== "string" ||
-        !ObjectId.isValid(userId)
-      ) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid applicant user ID",
-        });
-        return;
-      }
-
-      // Confirm the applicant exists before approving
-      const userUpdate = await database.collection("user").updateOne(
-        { _id: new ObjectId(userId) },
-        {
-          $set: {
-            role: "seller",
-            sellerStatus: "approved",
-          },
-        }
-      );
-
-      if (userUpdate.matchedCount === 0) {
-        res.status(404).json({
-          success: false,
-          message: "Applicant user not found",
-        });
-        return;
-      }
-
-      // Update application only if it is still pending
-      const updateApplication = await applications.updateOne(
-        {
-          _id: new ObjectId(id),
-          status: "pending",
-        },
-        {
-          $set: {
-            status: "approved",
-            reviewedBy: res.locals.currentUser.id,
-            reviewedAt: new Date(),
-          },
-        }
-      );
-
-      if (updateApplication.modifiedCount === 0) {
-        // Restore the applicant's previous buyer role
-        await database.collection("user").updateOne(
-          {
-            _id: new ObjectId(userId),
-            role: "seller",
-            sellerStatus: "approved",
-          },
-                  {
-            $set: {
-              role: "user",
-              sellerStatus: "none",
-            },
-          }
+      await reviewSession.withTransaction(async () => {
+        const application = await applications.findOne(
+          { _id: applicationId },
+          { session: reviewSession }
         );
 
-        res.status(409).json({
-          success: false,
-          message: "This application has already been reviewed",
-        });
-        return;
-      }
+        if (!application) {
+          throw new Error("APPLICATION_NOT_FOUND");
+        }
+
+        if (application.status !== "pending") {
+          throw new Error("APPLICATION_ALREADY_REVIEWED");
+        }
+
+        if (
+          typeof application.userId !== "string" ||
+          !ObjectId.isValid(application.userId)
+        ) {
+          throw new Error("INVALID_APPLICANT_USER_ID");
+        }
+
+        const userObjectId = new ObjectId(application.userId);
+
+        const applicationUpdate = await applications.updateOne(
+          { _id: applicationId, status: "pending" },
+          {
+            $set: {
+              status: "approved",
+              reviewedBy: res.locals.currentUser.id,
+              reviewedAt: new Date(),
+            },
+          },
+          { session: reviewSession }
+        );
+
+        if (applicationUpdate.matchedCount !== 1) {
+          throw new Error("APPLICATION_ALREADY_REVIEWED");
+        }
+
+        const userUpdate = await users.updateOne(
+          {
+            _id: userObjectId,
+            $or: [
+              { role: { $in: ["buyer", "user"] } },
+              { role: "seller", sellerStatus: "pending" },
+            ],
+          },
+          {
+            $set: {
+              role: "seller",
+              sellerStatus: "approved",
+              updatedAt: new Date(),
+            },
+          },
+          { session: reviewSession }
+        );
+
+        if (userUpdate.matchedCount !== 1) {
+          const applicant = await users.findOne(
+            { _id: userObjectId },
+            { session: reviewSession }
+          );
+
+          if (!applicant) {
+            throw new Error("APPLICANT_NOT_FOUND");
+          }
+
+          throw new Error("APPLICANT_NOT_ELIGIBLE");
+        }
+      });
 
       res.status(200).json({
         success: true,
         message: "Seller application approved successfully",
       });
     } catch (error) {
-      console.error("Approve application error:", error);
+      const errorCode = error instanceof Error ? error.message : "";
 
-      res.status(500).json({
-        success: false,
-        message: "Failed to approve seller application",
-      });
+      if (errorCode === "APPLICATION_NOT_FOUND") {
+        res.status(404).json({ success: false, message: "Seller application not found" });
+        return;
+      }
+
+      if (errorCode === "APPLICATION_ALREADY_REVIEWED") {
+        res.status(409).json({ success: false, message: "This application has already been reviewed" });
+        return;
+      }
+
+      if (errorCode === "INVALID_APPLICANT_USER_ID") {
+        res.status(400).json({ success: false, message: "Invalid applicant user ID" });
+        return;
+      }
+
+      if (errorCode === "APPLICANT_NOT_FOUND") {
+        res.status(404).json({ success: false, message: "Applicant user not found" });
+        return;
+      }
+
+      if (errorCode === "APPLICANT_NOT_ELIGIBLE") {
+        res.status(409).json({ success: false, message: "Applicant is not eligible for seller approval" });
+        return;
+      }
+
+      console.error("Approve seller application error:", error);
+      res.status(500).json({ success: false, message: "Failed to approve seller application" });
+    } finally {
+      await reviewSession.endSession();
     }
   }
 );
@@ -168,56 +173,144 @@ adminRouter.patch(
   requireAuth,
   requireRole("admin"),
   async (req, res) => {
+    const id = req.params.id;
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({ success: false, message: "Invalid application ID" });
+      return;
+    }
+
+    const database = getDatabase();
+    const applications = database.collection("sellerApplications");
+    const users = database.collection("user");
+    const applicationId = new ObjectId(id);
+    const reviewSession = client.startSession();
+
     try {
-      const id = req.params.id;
+      await reviewSession.withTransaction(async () => {
+        const application = await applications.findOne(
+          { _id: applicationId },
+          { session: reviewSession }
+        );
 
-      if (typeof id !== "string" || !ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid application ID",
-        });
-        return;
-      }
+        if (!application) {
+          throw new Error("APPLICATION_NOT_FOUND");
+        }
 
-      const result = await getDatabase()
-        .collection("sellerApplications")
-        .updateOne(
-          {
-            _id: new ObjectId(id),
-            status: "pending",
-          },
+        if (application.status !== "pending") {
+          throw new Error("APPLICATION_ALREADY_REVIEWED");
+        }
+
+        if (
+          typeof application.userId !== "string" ||
+          !ObjectId.isValid(application.userId)
+        ) {
+          throw new Error("INVALID_APPLICANT_USER_ID");
+        }
+
+        const userObjectId = new ObjectId(application.userId);
+
+        const applicationUpdate = await applications.updateOne(
+          { _id: applicationId, status: "pending" },
           {
             $set: {
               status: "rejected",
               reviewedBy: res.locals.currentUser.id,
               reviewedAt: new Date(),
             },
-          }
+          },
+          { session: reviewSession }
         );
 
-      if (result.matchedCount === 0) {
-        res.status(404).json({
-          success: false,
-          message: "Pending seller application not found",
-        });
-        return;
-      }
+        if (applicationUpdate.matchedCount !== 1) {
+          throw new Error("APPLICATION_ALREADY_REVIEWED");
+        }
+
+        const pendingSellerUpdate = await users.updateOne(
+          {
+            _id: userObjectId,
+            role: "seller",
+            sellerStatus: "pending",
+          },
+          {
+            $set: {
+              role: "user",
+              sellerStatus: "rejected",
+              updatedAt: new Date(),
+            },
+          },
+          { session: reviewSession }
+        );
+
+        if (pendingSellerUpdate.matchedCount === 0) {
+          const existingBuyerUpdate = await users.updateOne(
+            {
+              _id: userObjectId,
+              role: { $in: ["buyer", "user"] },
+            },
+            {
+              $set: {
+                sellerStatus: "rejected",
+                updatedAt: new Date(),
+              },
+            },
+            { session: reviewSession }
+          );
+
+          if (existingBuyerUpdate.matchedCount === 0) {
+            const applicant = await users.findOne(
+              { _id: userObjectId },
+              { session: reviewSession }
+            );
+
+            if (!applicant) {
+              throw new Error("APPLICANT_NOT_FOUND");
+            }
+
+            throw new Error("APPLICANT_NOT_ELIGIBLE");
+          }
+        }
+      });
 
       res.status(200).json({
         success: true,
         message: "Seller application rejected successfully",
       });
     } catch (error) {
-      console.error("Reject application error:", error);
+      const errorCode = error instanceof Error ? error.message : "";
 
-      res.status(500).json({
-        success: false,
-        message: "Failed to reject seller application",
-      });
+      if (errorCode === "APPLICATION_NOT_FOUND") {
+        res.status(404).json({ success: false, message: "Seller application not found" });
+        return;
+      }
+
+      if (errorCode === "APPLICATION_ALREADY_REVIEWED") {
+        res.status(409).json({ success: false, message: "This application has already been reviewed" });
+        return;
+      }
+
+      if (errorCode === "INVALID_APPLICANT_USER_ID") {
+        res.status(400).json({ success: false, message: "Invalid applicant user ID" });
+        return;
+      }
+
+      if (errorCode === "APPLICANT_NOT_FOUND") {
+        res.status(404).json({ success: false, message: "Applicant user not found" });
+        return;
+      }
+
+      if (errorCode === "APPLICANT_NOT_ELIGIBLE") {
+        res.status(409).json({ success: false, message: "Applicant is not eligible for seller rejection" });
+        return;
+      }
+
+      console.error("Reject seller application error:", error);
+      res.status(500).json({ success: false, message: "Failed to reject seller application" });
+    } finally {
+      await reviewSession.endSession();
     }
   }
 );
-
 // Admin profile validation
 const updateAdminProfileSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
