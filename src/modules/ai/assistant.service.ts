@@ -185,9 +185,11 @@ async function findApprovedListings(intent: SearchIntent) {
       isActive: true,
     });
 
-    if (category?._id instanceof ObjectId) {
-      filter.categoryId = category._id;
+    if (!category || !(category._id instanceof ObjectId)) {
+      return [];
     }
+
+    filter.categoryId = category._id;
   }
 
   console.log(

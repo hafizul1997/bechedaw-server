@@ -1,5 +1,6 @@
 
 import { Router } from "express";
+import { fromNodeHeaders } from "better-auth/node";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
 
@@ -373,6 +374,258 @@ adminRouter.get(
         role: res.locals.currentUser.role,
       },
     });
+  }
+);
+
+// List users for admin management
+adminRouter.get(
+  "/users",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+      const search = typeof req.query.search === "string"
+        ? req.query.search.trim().slice(0, 100)
+        : "";
+
+      const auth = req.app.locals.auth;
+
+      if (!auth) {
+        res.status(500).json({
+          success: false,
+          message: "Authentication service unavailable",
+        });
+        return;
+      }
+
+      const result = await auth.api.listUsers({
+        query: {
+          limit,
+          offset: (page - 1) * limit,
+          ...(search
+            ? {
+                searchValue: search,
+                searchField: "email",
+                searchOperator: "contains",
+              }
+            : {}),
+        },
+        headers: fromNodeHeaders(req.headers),
+      });
+
+      const users = result.users.map((user: any) => ({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        image: user.image ?? null,
+        role: user.role ?? "user",
+        accountType: user.accountType ?? "buyer",
+        sellerStatus: user.sellerStatus ?? "none",
+        banned: user.banned ?? false,
+        banReason: user.banReason ?? null,
+        banExpires: user.banExpires ?? null,
+        createdAt: user.createdAt,
+      }));
+
+      res.status(200).json({
+        success: true,
+        data: users,
+        pagination: {
+          page,
+          limit,
+          total: result.total,
+          totalPages: Math.ceil(result.total / limit),
+        },
+      });
+    } catch (error) {
+      console.error("Admin user list error:", error);
+      res.status(500).json({
+        success: false,
+        message: "Failed to fetch users",
+      });
+    }
+  }
+);
+
+// Validate admin ban request
+const adminBanSchema = z.object({
+  userId: z.string().min(1),
+  reason: z.string().trim().min(3).max(500),
+  durationSeconds: z.number().int().positive().max(31536000).optional(),
+});
+
+// Ban user
+adminRouter.post(
+  "/users/ban",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const parsed = adminBanSchema.safeParse(req.body);
+
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid ban information",
+          errors: parsed.error.flatten(),
+        });
+        return;
+      }
+
+      const { userId, reason, durationSeconds } = parsed.data;
+
+      if (userId === res.locals.currentUser.id) {
+        res.status(400).json({
+          success: false,
+          message: "You cannot ban your own account",
+        });
+        return;
+      }
+
+      if (!ObjectId.isValid(userId)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid user ID",
+        });
+        return;
+      }
+
+      const target = await getDatabase().collection("user").findOne(
+        { _id: new ObjectId(userId) },
+        { projection: { role: 1 } }
+      );
+
+      if (!target) {
+        res.status(404).json({
+          success: false,
+          message: "User not found",
+        });
+        return;
+      }
+
+      if (target.role === "admin") {
+        res.status(403).json({
+          success: false,
+          message: "Admin accounts cannot be banned",
+        });
+        return;
+      }
+
+      const auth = req.app.locals.auth;
+
+      if (!auth) {
+        res.status(500).json({
+          success: false,
+          message: "Authentication service unavailable",
+        });
+        return;
+      }
+
+      const result = await auth.api.banUser({
+        body: {
+          userId,
+          banReason: reason,
+          ...(durationSeconds ? { banExpiresIn: durationSeconds } : {}),
+        },
+        headers: fromNodeHeaders(req.headers),
+      });
+
+      res.status(200).json({
+        success: true,
+        message: "User banned successfully",
+        data: {
+          id: result.user.id,
+          email: result.user.email,
+          banned: result.user.banned,
+          banReason: result.user.banReason,
+          banExpires: result.user.banExpires,
+        },
+      });
+    } catch (error) {
+      console.error("Admin ban user error:", error);
+      res.status(500).json({
+        success: false,
+        message: "Failed to ban user",
+      });
+    }
+  }
+);
+
+// Unban user
+adminRouter.post(
+  "/users/unban",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const parsed = z.object({
+        userId: z.string().min(1),
+      }).safeParse(req.body);
+
+      if (!parsed.success || !ObjectId.isValid(parsed.data?.userId ?? "")) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid user ID",
+        });
+        return;
+      }
+
+      const { userId } = parsed.data;
+
+      const auth = req.app.locals.auth;
+
+      if (!auth) {
+        res.status(500).json({
+          success: false,
+          message: "Authentication service unavailable",
+        });
+        return;
+      }
+
+      const target = await getDatabase().collection("user").findOne(
+        { _id: new ObjectId(userId) },
+        { projection: { _id: 1, banned: 1 } }
+      );
+
+      if (!target) {
+        res.status(404).json({
+          success: false,
+          message: "User not found",
+        });
+        return;
+      }
+
+      if (target.banned !== true) {
+        res.status(400).json({
+          success: false,
+          message: "User is not banned",
+        });
+        return;
+      }
+
+      const result = await auth.api.unbanUser({
+        body: { userId },
+        headers: fromNodeHeaders(req.headers),
+      });
+
+      res.status(200).json({
+        success: true,
+        message: "User unbanned successfully",
+        data: {
+          id: result.user.id,
+          email: result.user.email,
+          banned: result.user.banned,
+        },
+      });
+    } catch (error) {
+      console.error("Admin unban user error:", error);
+      res.status(500).json({
+        success: false,
+        message: "Failed to unban user",
+      });
+    }
   }
 );
 export default adminRouter;

@@ -45,6 +45,7 @@ async function startServer(): Promise<void> {
     await connectDatabase();
 
     const auth = createAuth();
+    app.locals.auth = auth;
 
 // Better Auth must run before express.json()
 app.all("/api/auth/*splat", toNodeHandler(auth));
