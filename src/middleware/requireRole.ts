@@ -29,6 +29,8 @@ export function requireRole(...allowedRoles: UserRole[]) {
           projection: {
             role: 1,
             sellerStatus: 1,
+            banned: 1,
+            banExpires: 1,
           },
         }
       );
@@ -41,6 +43,21 @@ export function requireRole(...allowedRoles: UserRole[]) {
         return;
       }
 
+      const banExpiresAt =
+        user.banExpires == null ? null : new Date(user.banExpires).getTime();
+
+      if (
+        user.banned === true &&
+        (banExpiresAt === null ||
+          !Number.isFinite(banExpiresAt) ||
+          banExpiresAt > Date.now())
+      ) {
+        res.status(403).json({
+          success: false,
+          message: "Your account is banned",
+        });
+        return;
+      }
      const storedRole = user.role;
 
 if (

@@ -1,6 +1,6 @@
 
 import type { Request, Response, NextFunction } from "express";
-import { createRemoteJWKSet, jwtVerify, decodeJwt } from "jose";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 
 let JWKS: ReturnType<typeof createRemoteJWKSet> | undefined;
 let JWKS_URL: string | undefined;
@@ -26,20 +26,6 @@ export async function requireAuth(
     }
 
     const token = authorization.slice(7);
-    const unverifiedPayload = decodeJwt(token);
-
-    // Diagnostic only: never use decoded claims for authentication.
-    console.log("JWT issuer comparison:", {
-      expected: JSON.stringify(baseURL),
-      actual: JSON.stringify(unverifiedPayload.iss),
-      matches: unverifiedPayload.iss === baseURL,
-      expectedLength: baseURL.length,
-      actualLength:
-        typeof unverifiedPayload.iss === "string"
-          ? unverifiedPayload.iss.length
-          : null,
-    });
-
     const jwksURL = `${baseURL}/api/auth/jwks`;
 
     if (!JWKS || JWKS_URL !== jwksURL) {

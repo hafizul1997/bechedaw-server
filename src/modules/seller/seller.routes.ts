@@ -1,4 +1,4 @@
-﻿
+
 import { Router, type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
@@ -77,6 +77,8 @@ async function requireApplicationStatusAccess(
         projection: {
           role: 1,
           sellerStatus: 1,
+          banned: 1,
+          banExpires: 1,
         },
       }
     );
@@ -89,6 +91,21 @@ async function requireApplicationStatusAccess(
       return;
     }
 
+    const banExpiresAt =
+      user.banExpires == null ? null : new Date(user.banExpires).getTime();
+
+    if (
+      user.banned === true &&
+      (banExpiresAt === null ||
+        !Number.isFinite(banExpiresAt) ||
+        banExpiresAt > Date.now())
+    ) {
+      res.status(403).json({
+        success: false,
+        message: "Your account is banned",
+      });
+      return;
+    }
     const allowedRoles = ["buyer", "user", "seller"];
 
     if (
