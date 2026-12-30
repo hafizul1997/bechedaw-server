@@ -113,7 +113,13 @@ npm install
 
 ### 3. Configure environment variables
 
-Create a `.env` file in the project root. Add the following variables:
+Copy the example environment file to create your local configuration:
+
+```bash
+cp .env.example .env
+```
+
+Replace placeholder values with your own credentials. The required variables are:
 
 | Variable | Description |
 |---|---|
