@@ -94,6 +94,8 @@ export async function createCheckoutSession(
     },
     success_url: `${clientUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${clientUrl}/payment/cancel?order_id=${orderId}`,
+  }, {
+    idempotencyKey: `bechedaw-checkout-${orderObjectId.toString()}-${order.stripeCheckoutSessionId?.toString() || "initial"}`,
   });
 
   try {
@@ -125,10 +127,44 @@ export async function createCheckoutSession(
       throw new Error("Could not save Checkout Session to order");
     }
   } catch (error) {
+    let shouldExpireSession = false;
+
     try {
-      await stripe.checkout.sessions.expire(session.id);
+      const latestOrder = await database.collection("orders").findOne({
+        _id: orderObjectId,
+        buyerId: buyerObjectId,
+      });
+
+      if (
+        latestOrder?.stripeCheckoutSessionId === session.id &&
+        latestOrder.status === "pending" &&
+        latestOrder.paymentStatus === "pending" &&
+        session.url
+      ) {
+        return {
+          sessionId: session.id,
+          checkoutUrl: session.url,
+        };
+      }
+
+      shouldExpireSession =
+        !latestOrder ||
+        latestOrder.status !== "pending" ||
+        latestOrder.paymentStatus !== "pending" ||
+        (
+          Boolean(latestOrder.stripeCheckoutSessionId) &&
+          latestOrder.stripeCheckoutSessionId !== session.id
+        );
     } catch {
-      // Preserve the original error.
+      // Keep the session available for a safe retry if the database is unavailable.
+    }
+
+    if (shouldExpireSession) {
+      try {
+        await stripe.checkout.sessions.expire(session.id);
+      } catch {
+        // Preserve the original error.
+      }
     }
 
     throw error;
